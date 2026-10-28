@@ -11,6 +11,8 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from . import clearance, handoff
@@ -607,28 +609,61 @@ def keep_revision_rising(db, rev_before: int, note: str):
         c.close()
 
 
+def _validate_backup_db(con):
+    """Accept a BCC database, including older versions, before replacing any record."""
+    ok = con.execute("PRAGMA integrity_check").fetchone()[0]
+    if ok != "ok":
+        raise ValueError(f"Backup failed its integrity check: {ok}")
+    required = {
+        "meta": {"key", "value"}, "books": {"code", "title"},
+        "files": {"path", "sha256"}, "accepted": {"code", "unit", "sha256", "vault_path"},
+        "events": {"id", "at", "who", "action", "target", "note"},
+    }
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table, columns in required.items():
+        if table not in tables or not columns.issubset({r[1] for r in con.execute(f'PRAGMA table_info("{table}")')}):
+            raise ValueError("This file is not a Book Command Center backup.")
+
+
 def restore(cfg, backup_file: str) -> str:
     data = Path(cfg["_data"])
     src = Path(backup_file)
-    if not src.exists():
+    if not src.is_file():
         raise ValueError("Backup file not found")
-    test = sqlite3.connect(str(src))
-    ok = test.execute("PRAGMA integrity_check").fetchone()[0]
-    test.close()
-    if ok != "ok":
-        raise ValueError(f"Backup failed its integrity check: {ok}")
     live = data / "bookcc.db"
-    safety = data / "backups" / f"bookcc {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')} before-restore.db"
-    safety.parent.mkdir(parents=True, exist_ok=True)
-    rev = 0
-    if live.exists():
-        shutil.copy2(live, safety)
-        rev = _revision_of(live)
-    shutil.copy2(src, live)
-    keep_revision_rising(live, rev, f"restored the record from the backup {src.name}")
-    db = sqlite3.connect(str(live))
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='file_text'").fetchone():
-        db.execute("INSERT INTO meta(key,value) VALUES('reindex_text','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
-        db.commit()                             # the next scan reads every file's text again
-    db.close()
+    if src.resolve() == live.resolve():
+        raise ValueError("Choose a separate backup file, not the current database.")
+    safety = data / "backups" / f"bookcc {_dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f')} before-restore.db"
+    stage = None
+    try:
+        with closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)) as incoming:
+            _validate_backup_db(incoming)
+            data.mkdir(parents=True, exist_ok=True)
+            fd, name = tempfile.mkstemp(prefix='.restore-', suffix='.db', dir=data)
+            os.close(fd)
+            stage = Path(name)
+            with closing(sqlite3.connect(stage)) as staged:
+                incoming.backup(staged)
+                _validate_backup_db(staged)
+        rev = _revision_of(live) if live.is_file() else 0
+        keep_revision_rising(stage, rev, f"restored the record from the backup {src.name}")
+        with closing(sqlite3.connect(stage)) as staged:
+            if not staged.execute("SELECT 1 FROM sqlite_master WHERE name='file_text'").fetchone():
+                staged.execute("INSERT INTO meta(key,value) VALUES('reindex_text','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+                staged.commit()
+            _validate_backup_db(staged)
+        if live.exists():
+            safety.parent.mkdir(parents=True, exist_ok=True)
+            with closing(sqlite3.connect(live.resolve().as_uri() + "?mode=ro", uri=True)) as current:
+                with closing(sqlite3.connect(safety)) as saved:
+                    current.backup(saved)
+                    _validate_backup_db(saved)
+        # SQLite's backup transaction publishes atomically and cooperates with the application's
+        # open connection. Replacing the filename is not safe for a live SQLite connection/WAL.
+        with closing(sqlite3.connect(stage.resolve().as_uri() + "?mode=ro", uri=True)) as checked:
+            with closing(sqlite3.connect(live)) as current:
+                checked.backup(current)
+    finally:
+        if stage is not None:
+            stage.unlink(missing_ok=True)
     return str(safety)

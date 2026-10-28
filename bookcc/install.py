@@ -34,7 +34,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from .logic import _revision_of, keep_revision_rising   # noqa: E402  (stdlib only, no settings needed)
+from .logic import _revision_of, keep_revision_rising, _validate_backup_db   # noqa: E402
 
 RELEASE = Path(__file__).resolve().parent.parent
 APP_DIRS = ("bookcc", "seed", "docs", "tests")
@@ -166,14 +166,70 @@ def backup(target: Path, old: str, new: str, planned=()) -> dict:
     return {"zip": str(zpath), "files": len(manifest["members"]), "record": manifest.get("record"), "proof": proof}
 
 
+def _safe_relative(value):
+    # The same policy applies on Windows and POSIX. Never normalize away traversal.
+    if not isinstance(value, str) or not value or '\\' in value or ':' in value:
+        raise ValueError("Unsafe path in backup")
+    parts = value.split('/')
+    reserved = {'CON', 'PRN', 'AUX', 'NUL', *(f'COM{i}' for i in range(1, 10)), *(f'LPT{i}' for i in range(1, 10))}
+    if any(not p or p in ('.', '..') or p.endswith(('.', ' ')) or
+           any(ord(c) < 32 for c in p) or p.split('.')[0].upper() in reserved for p in parts):
+        raise ValueError("Unsafe path in backup")
+    return value
+
+
+def _app_relative(value):
+    value = _safe_relative(value)
+    parts = value.split('/')
+    if not ((len(parts) > 1 and parts[0] in APP_DIRS) or
+            (len(parts) == 1 and (value in ('README.md', 'config.example.json') or value.lower().endswith('.bat')))):
+        raise ValueError("Backup cleanup or program entry is outside the program files")
+    return value
+
+
+def _contained(root, rel):
+    root = Path(root).resolve()
+    dest = root / _safe_relative(rel)
+    if not dest.resolve().is_relative_to(root):
+        raise ValueError("Backup destination follows a link outside its folder")
+    return dest
+
+
+def _manifest(z):
+    manifest = json.loads(z.read('MANIFEST.json'))
+    members = manifest.get('members')
+    if not isinstance(members, dict):
+        raise ValueError("Invalid backup manifest")
+    names = z.namelist()
+    if len(names) != len(set(n.casefold() for n in names)) or set(names) != set(members) | {'MANIFEST.json'}:
+        raise ValueError("Backup contains duplicate or unlisted entries")
+    for name, meta in members.items():
+        _safe_relative(name)
+        kind, _, rel = name.partition('/')
+        if kind == 'app':
+            _app_relative(rel)
+        elif kind == 'vault':
+            _safe_relative(rel)
+        elif name not in ('config/config.json', 'database/bookcc.db'):
+            raise ValueError("Unsupported backup entry")
+        if not isinstance(meta, dict) or meta.get('size') != z.getinfo(name).file_size:
+            raise ValueError("Invalid backup member size")
+    planned = manifest.get('update_writes', [])
+    if not isinstance(planned, list):
+        raise ValueError("Invalid backup cleanup list")
+    for rel in planned:
+        _app_relative(rel)
+    return manifest
+
+
 def verify_backup(zpath) -> str:
     """Opens the backup again and proves it: no damaged member, every fingerprint as recorded, and the database copy
     whole, with the same records. Raises if anything is wrong."""
     with zipfile.ZipFile(zpath) as z:
+        manifest = _manifest(z)                  # validate every destination before extracting or writing anything
         bad = z.testzip()
         if bad:
             raise RuntimeError(f"The backup is damaged ({bad}).")
-        manifest = json.loads(z.read("MANIFEST.json"))
         for name, m in manifest["members"].items():
             if hashlib.sha256(z.read(name)).hexdigest() != m["sha256"]:
                 raise RuntimeError(f"The backup's copy of {name} doesn't match the original.")
@@ -183,6 +239,11 @@ def verify_backup(zpath) -> str:
                 c = counts(Path(tmp) / "database" / "bookcc.db")
                 if c["_integrity"] != "ok" or c != manifest.get("record"):
                     raise RuntimeError("The backup's database copy is not whole.")
+                con = sqlite3.connect(Path(tmp) / 'database' / 'bookcc.db')
+                try:
+                    _validate_backup_db(con)
+                finally:
+                    con.close()
     return f"{len(manifest['members'])} files, every fingerprint checked, database integrity ok"
 
 
@@ -196,15 +257,21 @@ def restore(zpath, target: Path, parts=("app", "database", "vault", "config"), r
     data = Path(cfg["_data"])
     done = []
     with zipfile.ZipFile(zpath) as z:
-        manifest = json.loads(z.read("MANIFEST.json"))
+        manifest = _manifest(z)
+        planned = manifest.get('update_writes', []) if remove is None else remove
+        cleanup = [_app_relative(rel) for rel in planned] if 'app' in parts else []
+        had = {n[4:].casefold() for n in manifest['members'] if n.startswith('app/')}
+        cleanup = [(rel, _contained(target, rel)) for rel in cleanup if rel.casefold() not in had]
+        destinations = []
         for name in manifest["members"]:
             kind, _, rel = name.partition("/")
             if kind not in parts:
                 continue
-            if rel.startswith("/") or ".." in Path(rel).parts or ":" in rel:
-                raise RuntimeError(f"The backup names a file outside its folder ({name}); nothing more was restored.")
-            dest = {"app": target / rel, "vault": data / "vault" / rel, "config": target / rel,
-                    "database": data / "bookcc.db"}[kind]
+            root, relative = (data, 'vault/' + rel) if kind == 'vault' else ((data, 'bookcc.db') if kind == 'database' else (target, rel))
+            destinations.append((name, kind, _contained(root, relative)))
+        cache = _contained(target, 'bookcc/__pycache__') if 'app' in parts else None
+        # No writes or removals happen until the entire plan, including cleanup, passes.
+        for name, kind, dest in destinations:
             rev = 0
             if kind == "database" and dest.exists():
                 keep = data / "backups" / f"bookcc before restore {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
@@ -217,15 +284,11 @@ def restore(zpath, target: Path, parts=("app", "database", "vault", "config"), r
             if kind == "database":
                 keep_revision_rising(dest, rev, f"program files and database put back from {zpath.name}")
             done.append(name)
-        had = {n[4:] for n in manifest["members"] if n.startswith("app/")}
-    if remove is None:
-        remove = manifest.get("update_writes") or []
-    for rel in remove if "app" in parts else ():     # only files the update wrote that the earlier program didn't have
-        rel = Path(rel).as_posix()
-        if rel not in had and rel != "config.json" and not rel.startswith("data/"):
-            (target / rel).unlink(missing_ok=True)
-            done.append("removed " + rel)
-    shutil.rmtree(target / "bookcc" / "__pycache__", ignore_errors=True)
+    for rel, dest in cleanup:
+        dest.unlink(missing_ok=True)
+        done.append('removed ' + rel)
+    if cache is not None:
+        shutil.rmtree(cache, ignore_errors=True)
     return done
 
 
