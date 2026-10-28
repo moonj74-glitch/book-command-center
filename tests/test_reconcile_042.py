@@ -66,7 +66,7 @@ class Reconciled(OnAStandInPC):
         draft = assign.create(self.con, "CLAIR", "drafting", "Claude", "Draft chapter 1.")
         review = assign.create(self.con, "CLAIR", "review", "Claude", "Review the book.")
         for a, want in ((draft, "validated"), (review, "failed")):
-            card = self.env.jget(f"/api/assignment/{a['id']}")[1]
+            card = assign.card(self.con, a['id'])  # operator-provided private card
             st, r = self.env.post_json("/api/receipts", receipt(card, [], complete=True))
             self.assertEqual(r["state"], want, r["validation"]["problems"])
 

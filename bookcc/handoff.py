@@ -53,13 +53,18 @@ def _authority_state(con, code) -> dict:
     return {"next_action": na["id"] if na else None, "holds": [h["id"] for h in access.holds(con, code)]}
 
 
-def _read_bytes(f):
+def _read_bytes(f, con=None):
+    from .security import bounded_read, zip_admit, zip_read, MAX_FILE, registered_path, connection_config
+    if con is not None:
+        registered_path(con, connection_config(con), f)
     base, member = (f["path"].split("::", 1) + [None])[:2]
-    base = long_path(base)
+    data = bounded_read(base)
     if member:
-        with zipfile.ZipFile(base) as z:
-            return z.read(member)
-    return Path(base).read_bytes()
+        import io
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            zip_admit(z)
+            return zip_read(z, member, MAX_FILE)
+    return data
 
 
 MAX_PATH = 240          # Windows refuses paths over 260 characters unless long paths are switched on
@@ -229,7 +234,8 @@ def _fill(con, cfg, code, tm, folder, work) -> list:
             if it.get("accepted"):
                 arow = con.execute("SELECT * FROM accepted WHERE code=? AND unit=? AND superseded_at IS NULL",
                                    (code, it.get("unit") or "M")).fetchone()
-                data, ext = Path(arow["vault_path"]).read_bytes(), os.path.splitext(arow["src_name"])[1]
+                from .security import accepted_bytes
+                data, ext = accepted_bytes(con, arow, cfg), os.path.splitext(arow["src_name"])[1]
                 if hashlib.sha256(data).hexdigest() != arow["sha256"]:
                     e["access"] = "unreadable"
                     e["not_included"] = "the vault copy no longer matches its accepted fingerprint: run Verify Record"
@@ -244,7 +250,7 @@ def _fill(con, cfg, code, tm, folder, work) -> list:
                     e["access"], e["not_included"], e["late"] = state, access.ACCESS_TEXT.get(state, state), True
                     entries.append(e)
                     continue
-                data, ext, tag = _read_bytes(f), f["ext"], f"F{f['id']}"
+                data, ext, tag = _read_bytes(f, con=con), f["ext"], f"F{f['id']}"
         except Exception as ex:          # locked, gone, or a damaged/encrypted zip: named in the packet, not fatal
             e["access"], e["not_included"], e["late"] = "unreadable", f"could not be read ({ex.__class__.__name__})", True
             entries.append(e)

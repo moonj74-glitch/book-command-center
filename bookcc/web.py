@@ -5,17 +5,25 @@ import html
 import json
 import os
 import secrets
+import socket
 import threading
 import traceback
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie
 
 from . import access, api, assign, clearance, handoff, logic
 from .db import STAGES, meta_get
 from .scan import scan
 
 TOKEN = secrets.token_hex(16)
+SESSION = secrets.token_urlsafe(32)
+BOOTSTRAP = secrets.token_urlsafe(32)
+AUTH_PAGE = '''<!doctype html><html><head><meta charset="utf-8"><title>Open Book Command Center</title></head>
+<body><h1>Book Command Center</h1><p>Open this dashboard using the link in the Book Command Center launcher window.</p>
+<form method="post" action="/session"><label>Launcher access key <input type="password" name="key" autocomplete="off"></label><button>Open dashboard</button></form>
+<script>const key=location.hash.slice(1); history.replaceState(null,'','/'); if(key){const f=document.querySelector('form');f.elements.key.value=key;f.submit();}</script></body></html>'''
 SRC_OPTS = "".join(f"<option>{html.escape(x)}</option>" for x in logic.DECISION_SOURCES)
 LOCK = threading.Lock()
 
@@ -668,6 +676,31 @@ def log_page():
 
 
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(10)
+
+    def _session_ok(self):
+        cookie = SimpleCookie()
+        try:
+            cookie.load(self.headers.get('Cookie', ''))
+            value = cookie.get('bcc_session')
+            return bool(value and secrets.compare_digest(value.value, SESSION))
+        except (ValueError, TypeError):
+            return False
+
+    def _body(self, limit):
+        lengths = self.headers.get_all('Content-Length', [])
+        if self.headers.get('Transfer-Encoding') or len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+            raise ValueError('One non-negative Content-Length is required.')
+        if len(lengths[0]) > 10 or int(lengths[0]) > limit:
+            raise ValueError('Request exceeds the supported size limit.')
+        n = int(lengths[0])
+        data = self.rfile.read(n)
+        if len(data) != n:
+            raise ValueError('Incomplete request body.')
+        return data
+
     def log_message(self, *a):
         pass
 
@@ -677,6 +710,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Cache-Control", "no-store")
+        # Suppress cross-site referrers while retaining the origin on our own
+        # form submissions. no-referrer makes browser POST Origin be "null".
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(data)
 
@@ -705,12 +743,9 @@ class Handler(BaseHTTPRequestHandler):
     def receive_receipt(self):
         """A work receipt from an AI for its own assignment (the token from the assignment card is required). It is
         recorded and checked; it changes nothing else, and only Jason can accept the result."""
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 5 * 1024 * 1024:
-            return self.send_json(413, {"error": "A receipt is limited to 5 MB; send the output's fingerprint, not a large file."})
         try:
-            data = json.loads(self.rfile.read(n).decode("utf-8-sig"))   # Notepad and PowerShell may add a BOM
-        except (ValueError, UnicodeDecodeError):
+            data = json.loads(self._body(5 * 1024 * 1024).decode("utf-8-sig"))
+        except (ValueError, UnicodeDecodeError, OSError):
             return self.send_json(400, {"error": "The receipt must be JSON."})
         with LOCK:
             try:
@@ -741,6 +776,8 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     status, payload = 500, {"error": traceback.format_exc()[-1500:]}
             return self.send_json(status, payload)
+        if not self._session_ok():
+            return self.send(AUTH_PAGE, 401)
         msg, err = (q.get("msg") or [None])[0], (q.get("err") or [None])[0]
         parts = [urllib.parse.unquote(p) for p in u.path.strip("/").split("/") if p]
         try:
@@ -774,15 +811,39 @@ class Handler(BaseHTTPRequestHandler):
         self.send(page("Not found", "<p>Not found.</p>"), 404)
 
     def do_POST(self):
+        global BOOTSTRAP
         if not self._host_ok():
             return self.send("Refused: the Book Command Center answers only at 127.0.0.1.", 403, "text/plain")
+        origin = self.headers.get('Origin')
+        if origin and origin not in (f"http://127.0.0.1:{_cfg.get('port',8765)}", f"http://localhost:{_cfg.get('port',8765)}"):
+            return self.send('Request origin refused.', 403, 'text/plain')
+        if self.path == '/session':
+            try:
+                form = urllib.parse.parse_qs(self._body(4096).decode('utf-8'), max_num_fields=5)
+                key = (form.get('key') or [''])[0]
+            except (ValueError, OSError):
+                return self.send('Invalid login request.', 400, 'text/plain')
+            with LOCK:
+                if not BOOTSTRAP or not secrets.compare_digest(key, BOOTSTRAP):
+                    return self.send('Use the current link from the launcher window.', 403, 'text/plain')
+                BOOTSTRAP = ''
+            self.send_response(303)
+            self.send_header('Set-Cookie', f'bcc_session={SESSION}; HttpOnly; SameSite=Strict; Path=/')
+            self.send_header('Location', '/')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            return
         if self.path.split("?", 1)[0] == "/api/receipts":
             return self.receive_receipt()
         if self.path.startswith("/api"):
             return self.send_json(405, {"error": "The AI interface is read-only. Changes are made by Jason in the dashboard. "
                                                  "The one exception is POST /api/receipts: a work receipt for your own assignment."})
-        n = int(self.headers.get("Content-Length") or 0)
-        f = {k: v[-1] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8"), keep_blank_values=True).items()}
+        if not self._session_ok():
+            return self.send('Open the dashboard using the launcher link first.', 403, 'text/plain')
+        try:
+            f = {k: v[-1] for k, v in urllib.parse.parse_qs(self._body(5 * 1024 * 1024).decode('utf-8'), keep_blank_values=True, max_num_fields=200).items()}
+        except (ValueError, UnicodeDecodeError, OSError):
+            return self.send('Invalid or oversized request.', 400, 'text/plain')
         if f.get("token") != TOKEN:
             return self.send("Refused: this form did not come from the Book Command Center page.", 403, "text/plain")
         back = self.headers.get("Referer") or "/"
@@ -979,13 +1040,41 @@ _con = None
 _cfg = None
 
 
+class BoundedHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 16
+
+    def __init__(self, *args, **kwargs):
+        self.slots = threading.BoundedSemaphore(8)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+
 def serve(con, cfg, open_browser=True):
-    global _con, _cfg
+    global _con, _cfg, BOOTSTRAP, SESSION, TOKEN
+    BOOTSTRAP, SESSION, TOKEN = secrets.token_urlsafe(32), secrets.token_urlsafe(32), secrets.token_hex(16)
     _con, _cfg = con, cfg
     api.CFG = cfg
     port = int(cfg.get("port", 8765))
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    url = f"http://127.0.0.1:{port}/"
+    httpd = BoundedHTTPServer(("127.0.0.1", port), Handler)
+    _cfg = dict(cfg, port=httpd.server_port)
+    api.CFG = _cfg
+    url = f"http://127.0.0.1:{httpd.server_port}/#{BOOTSTRAP}"
     print(f"Book Command Center is running at {url}")
     print("Leave this window open while you use it. Close it to stop.")
     if open_browser:
@@ -994,3 +1083,5 @@ def serve(con, cfg, open_browser=True):
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        httpd.server_close()

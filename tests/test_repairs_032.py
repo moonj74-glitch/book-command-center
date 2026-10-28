@@ -84,6 +84,7 @@ class Repairs032(unittest.TestCase):
             before = self.con.execute("SELECT stage FROM books WHERE code='MOC'").fetchone()[0]
             body = urllib.parse.urlencode({"token": web.TOKEN, "action": "stage", "code": "MOC", "stage": "Archived"}).encode()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            opener.addheaders = [('Cookie', 'bcc_session=' + web.SESSION)]
             r = opener.open(urllib.request.Request(f"http://127.0.0.1:{port}/act", data=body,
                                                    headers={"Host": f"127.0.0.1:{port}", "Referer": "/book/MOC"}))
             self.assertIn("went+wrong", r.geturl())                                 # the error is shown

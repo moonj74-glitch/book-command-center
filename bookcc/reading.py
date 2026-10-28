@@ -19,6 +19,7 @@ from collections import OrderedDict
 
 from . import access
 from .scan import EXTRACT_VERSION, long_path, read_text, sha256
+from .security import vault_path, accepted_bytes, filesystem_path
 
 DEFAULT_CHARS = 20000
 MAX_CHARS = 100000
@@ -76,7 +77,7 @@ def resolve(con, ref: str) -> dict:
     return {"ref": f"A{n}", "kind": "accepted", "row": a, "name": a["src_name"], "book": a["code"], "unit": a["unit"],
             "version": None, "sha256": a["sha256"], "ext": os.path.splitext(a["src_name"])[1].lower(),
             "superseded": bool(a["superseded_at"]),
-            "access": "readable" if a["vault_path"] and os.path.exists(long_path(a["vault_path"])) else "missing",
+            "access": "readable" if a["vault_path"] and filesystem_path(vault_path(con, a)).is_file() else "missing",
             "original": f"/api/book/{a['code']}/accepted/{a['unit']}/original"}
 
 
@@ -103,13 +104,12 @@ def text_of(con, src: dict):
     a = src["row"]
     if src["access"] != "readable":
         return None, "the vault copy of this accepted version is missing: Jason can run Verify Record"
-    st = os.stat(long_path(a["vault_path"]))
-    key = (a["vault_path"], st.st_size, st.st_mtime, EXTRACT_VERSION)
+    data = accepted_bytes(con, a)
+    key = (a["sha256"], hashlib.sha256(data).hexdigest(), EXTRACT_VERSION)
     if key in _texts:
         return _texts[key], "Text of the exact accepted file (BCC's vault copy)."
-    if sha256(long_path(a["vault_path"])) != a["sha256"]:
-        return None, "the vault copy no longer matches its accepted fingerprint: Jason can run Verify Record"
-    paras = read_text(long_path(a["vault_path"]), src["ext"])
+    from .scan import text_from_bytes
+    paras = text_from_bytes(data, src["ext"])
     if paras is None:
         return None, "the accepted file could not be read as text"
     return _remember(_texts, key, "\n".join(paras)), "Text of the exact accepted file (BCC's vault copy)."

@@ -1,6 +1,7 @@
 """Restore untrusted backups only into their intended synthetic destinations."""
 import hashlib
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -132,3 +133,74 @@ class RestoreSecurity(unittest.TestCase):
         self.assertFalse(extra.exists())
         self.assertEqual(notes.read_bytes(), b'keep')
         self.assertEqual((self.target / 'README.md').read_bytes(), b'old')
+
+    def test_restore_stages_each_file_beside_its_destination(self):
+        external = self.root / 'external-data-volume'
+        external.mkdir()
+        archive = self.archive({'app/README.md': b'app restore', 'vault/TEST/chapter.txt': b'vault restore'})
+        replace = os.replace
+        published = []
+        def same_volume_only(source, dest):
+            self.assertEqual(Path(source).parent.parent, Path(dest).parent,
+                             'Staging must be on the destination filesystem')
+            published.append(str(dest))
+            return replace(source, dest)
+        with patch('bookcc.install._settings', return_value={'_data': str(external)}), patch('bookcc.install.os.replace', side_effect=same_volume_only):
+            install.restore(archive, self.target)
+        self.assertEqual(len(published), 2)
+        self.assertEqual((external / 'vault/TEST/chapter.txt').read_bytes(), b'vault restore')
+
+    def test_moved_backup_rebinds_absolute_data_setting_and_keeps_source(self):
+        vault = self.target / 'data' / 'vault' / 'TEST' / 'chapter.txt'
+        vault.parent.mkdir(parents=True)
+        vault.write_bytes(b'Synthetic accepted chapter')
+        fingerprint = hashlib.sha256(vault.read_bytes()).hexdigest()
+        con = sqlite3.connect(self.live)
+        con.execute('INSERT INTO accepted(code,unit,sha256,vault_path) VALUES(?,?,?,?)',
+                    ('TEST', 'C1', fingerprint, str(vault)))
+        con.commit()
+        con.close()
+        (self.target / 'config.json').write_text(json.dumps({'data_dir': str(self.live.parent)}))
+        source = self.live.read_bytes()
+        archive = Path(install.backup(self.target, 'test', 'test')['zip'])
+        original_archive = archive.read_bytes()
+        destination = self.root / 'moved'
+        install.restore(archive, destination)
+        cfg = db.load_config(destination)
+        self.assertEqual(Path(cfg['_data']), destination / 'data')
+        con = db.connect(cfg)
+        try:
+            row = con.execute('SELECT * FROM accepted').fetchone()
+            self.assertEqual(Path(row['vault_path']), destination / 'data/vault/TEST/chapter.txt')
+            self.assertEqual(hashlib.sha256(Path(row['vault_path']).read_bytes()).hexdigest(), fingerprint)
+        finally:
+            con.close()
+        self.assertEqual(self.live.read_bytes(), source)
+        self.assertEqual(archive.read_bytes(), original_archive)
+
+    def test_relocation_refuses_paths_without_matching_vault_bytes(self):
+        vault = self.target / 'data' / 'vault' / 'TEST' / 'chapter.txt'
+        vault.parent.mkdir(parents=True)
+        vault.write_bytes(b'Synthetic accepted chapter')
+        fingerprint = hashlib.sha256(vault.read_bytes()).hexdigest()
+        for label, path, sha in (
+            ('outside', str(self.root / 'outside.txt'), fingerprint),
+            ('missing', str(vault.with_name('missing.txt')), fingerprint),
+            ('mismatch', str(vault), '0' * 64),
+        ):
+            with self.subTest(label=label):
+                con = sqlite3.connect(self.live)
+                con.execute('DELETE FROM accepted')
+                con.execute('INSERT INTO accepted(code,unit,sha256,vault_path) VALUES(?,?,?,?)',
+                            ('TEST', 'C1', sha, path))
+                con.commit()
+                con.close()
+                archive = install.backup(self.target, label, 'test')['zip']
+                destination = self.root / label
+                destination.mkdir()
+                sentinel = destination / 'README.md'
+                sentinel.write_bytes(b'keep original')
+                with self.assertRaises(ValueError):
+                    install.restore(archive, destination)
+                self.assertEqual(sentinel.read_bytes(), b'keep original')
+                self.assertFalse((destination / 'data' / 'bookcc.db').exists())

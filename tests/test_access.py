@@ -68,6 +68,7 @@ class CatalogTests(unittest.TestCase):
         web._con, web._cfg = cls.con, dict(cls.cfg, port=cls.port)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never through a system proxy
+        cls.http.addheaders = [('Cookie', 'bcc_session=' + web.SESSION)]
 
     @classmethod
     def tearDownClass(cls):

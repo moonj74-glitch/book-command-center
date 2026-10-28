@@ -254,6 +254,8 @@ def submit(con, data: dict, via="api", token_required=True) -> dict:
     """Records a work receipt and validates it at once. Changes nothing but the receipt and its assignment's state."""
     if not isinstance(data, dict):
         raise ValueError("A receipt is a JSON object")
+    from .security import receipt_admit
+    receipt_admit(data)
     try:
         aid = int(data.get("assignment"))
     except (TypeError, ValueError):
@@ -324,6 +326,11 @@ def submit(con, data: dict, via="api", token_required=True) -> dict:
             return seen(good[-1])      # the same receipt twice is recorded once
         n = con.execute("SELECT COUNT(*) FROM receipts WHERE receipt_key=? OR receipt_key LIKE ?", (body, body + ":%")).fetchone()[0]
         key = f"{body}:{n + 1}" if n else body
+    if a['state'] != 'open':
+        raise PermissionError('This assignment is closed. Jason must create a new assignment for further work.')
+    count, used = con.execute("SELECT COUNT(*), COALESCE(SUM(COALESCE(length(CAST(output_text AS BLOB)),0)+COALESCE(length(CAST(coverage AS BLOB)),0)+COALESCE(length(CAST(claims AS BLOB)),0)+COALESCE(length(CAST(notes AS BLOB)),0)),0) FROM receipts WHERE assignment_id=?", (aid,)).fetchone()
+    if count >= 20 or used + len(json.dumps(data)) > 20 * 1024 * 1024:
+        raise ValueError('This assignment reached its receipt limit; ask Jason to start a new assignment.')
     v = validate(con, {"assignment_id": aid, "rules_version": data.get("rules_version"), "output_sha256": osha,
                        "output_text": text, "coverage": json.dumps(coverage), "claims": json.dumps(claims)})
     if tries and not v["ok"] and json.loads(tries[-1]["validation"] or "{}").get("problems") == v["problems"]:
@@ -600,9 +607,16 @@ def import_receipts(con, cfg, who="Jason") -> dict:
     out = {"folder": str(root), "recorded": [], "not_recorded": []}
     if not root.is_dir():
         return out
-    for f in sorted(root.glob("*.json")):
+    from .security import bounded_read, MAX_RECEIPT
+    batch_bytes = 0
+    import itertools
+    for f in sorted(itertools.islice(root.glob("*.json"), 101))[:100]:
         try:
-            data = json.loads(f.read_text(encoding="utf-8-sig"))
+            raw = bounded_read(f, MAX_RECEIPT)
+            batch_bytes += len(raw)
+            if batch_bytes > 25 * 1024 * 1024:
+                break  # Remaining files stay queued for a later explicit import.
+            data = json.loads(raw.decode("utf-8-sig"))
             r = submit(con, data, via="handoff folder")
             out["recorded"].append({"file": f.name, "receipt": r["receipt"], "state": r["state"], "new": r["created"]})
             dest, why = root / "imported", None

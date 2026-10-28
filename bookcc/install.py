@@ -21,6 +21,7 @@ Also:  py -3 -m bookcc.install --restore BACKUP.zip [TARGET]   puts a backup mad
 from __future__ import annotations
 
 import datetime as _dt
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -32,7 +33,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from .logic import _revision_of, keep_revision_rising, _validate_backup_db   # noqa: E402
 
@@ -136,7 +137,7 @@ def backup(target: Path, old: str, new: str, planned=()) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
     zpath = out_dir / f"pre-update {old or 'unknown'} to {new} {stamp}.zip"
-    manifest = {"made": stamp, "from_version": old, "to_version": new, "target": str(target), "members": {},
+    manifest = {"made": stamp, "from_version": old, "to_version": new, "target": str(target), "data_root": str(data), "members": {},
                 "update_writes": sorted(planned)}
     db = data / "bookcc.db"
     with tempfile.TemporaryDirectory() as tmp:
@@ -196,7 +197,9 @@ def _contained(root, rel):
 
 
 def _manifest(z):
-    manifest = json.loads(z.read('MANIFEST.json'))
+    from .security import zip_admit, zip_read
+    zip_admit(z, total=2 * 1024**3, member=512 * 1024**2, count=10000)
+    manifest = json.loads(zip_read(z, 'MANIFEST.json', 4 * 1024**2))
     members = manifest.get('members')
     if not isinstance(members, dict):
         raise ValueError("Invalid backup manifest")
@@ -227,15 +230,14 @@ def verify_backup(zpath) -> str:
     whole, with the same records. Raises if anything is wrong."""
     with zipfile.ZipFile(zpath) as z:
         manifest = _manifest(z)                  # validate every destination before extracting or writing anything
-        bad = z.testzip()
-        if bad:
-            raise RuntimeError(f"The backup is damaged ({bad}).")
         for name, m in manifest["members"].items():
-            if hashlib.sha256(z.read(name)).hexdigest() != m["sha256"]:
-                raise RuntimeError(f"The backup's copy of {name} doesn't match the original.")
+            _copy_checked_member(z, name, m)
         if "database/bookcc.db" in manifest["members"]:
             with tempfile.TemporaryDirectory() as tmp:
-                z.extract("database/bookcc.db", tmp)
+                db = Path(tmp) / 'database' / 'bookcc.db'
+                db.parent.mkdir()
+                with db.open('wb') as out:
+                    _copy_checked_member(z, 'database/bookcc.db', manifest['members']['database/bookcc.db'], out)
                 c = counts(Path(tmp) / "database" / "bookcc.db")
                 if c["_integrity"] != "ok" or c != manifest.get("record"):
                     raise RuntimeError("The backup's database copy is not whole.")
@@ -245,6 +247,54 @@ def verify_backup(zpath) -> str:
                 finally:
                     con.close()
     return f"{len(manifest['members'])} files, every fingerprint checked, database integrity ok"
+
+
+def _copy_checked_member(z, name, meta, out=None):
+    digest, size = hashlib.sha256(), 0
+    with z.open(name) as src:
+        while True:
+            block = src.read(min(65536, meta['size'] - size + 1))
+            if not block:
+                break
+            size += len(block)
+            if size > meta['size']:
+                raise ValueError('Backup member expanded beyond its admitted size.')
+            digest.update(block)
+            if out is not None:
+                out.write(block)
+    if size != meta['size'] or digest.hexdigest() != meta['sha256']:
+        raise ValueError(f'Backup member failed verification: {name}')
+
+
+def _relocate_vault_records(con, cfg, manifest, z, parts):
+    """Map a moved backup to its restored bytes, never read its old absolute paths."""
+    from .security import zip_read
+    destination = PurePath(cfg['_data']) / 'vault'
+    original = manifest.get('data_root')
+    if not original and manifest.get('target'):
+        settings = {}
+        if 'config/config.json' in manifest['members']:
+            settings = json.loads(zip_read(z, 'config/config.json', 4 * 1024**2).decode('utf-8-sig'))
+        data_dir = PurePath(settings.get('data_dir', 'data'))
+        original = data_dir if data_dir.is_absolute() else PurePath(manifest['target']) / data_dir
+    source = PurePath(original) / 'vault' if original else None
+    for path, fingerprint in con.execute('SELECT vault_path,sha256 FROM accepted').fetchall():
+        old = PurePath(path)
+        if not old.is_absolute() or '..' in old.parts:
+            raise ValueError('Backup contains an invalid accepted-file path.')
+        if old.is_relative_to(destination):
+            continue
+        if 'vault' not in parts or source is None or not source.is_absolute() or '..' in source.parts:
+            raise ValueError('Restore the complete vault to relocate this database.')
+        if not old.is_relative_to(source):
+            raise ValueError('Accepted file is outside the backup vault.')
+        relative = _safe_relative(old.relative_to(source).as_posix())
+        member = manifest['members'].get('vault/' + relative)
+        if not member or member['sha256'] != fingerprint:
+            raise ValueError('The relocated accepted file has no matching verified backup member.')
+        mapped = _contained(Path(cfg['_data']), 'vault/' + relative)
+        con.execute('UPDATE accepted SET vault_path=? WHERE vault_path=?', (str(mapped), path))
+    con.commit()
 
 
 def restore(zpath, target: Path, parts=("app", "database", "vault", "config"), remove=None) -> list:
@@ -270,20 +320,53 @@ def restore(zpath, target: Path, parts=("app", "database", "vault", "config"), r
             root, relative = (data, 'vault/' + rel) if kind == 'vault' else ((data, 'bookcc.db') if kind == 'database' else (target, rel))
             destinations.append((name, kind, _contained(root, relative)))
         cache = _contained(target, 'bookcc/__pycache__') if 'app' in parts else None
-        # No writes or removals happen until the entire plan, including cleanup, passes.
-        for name, kind, dest in destinations:
-            rev = 0
-            if kind == "database" and dest.exists():
-                keep = data / "backups" / f"bookcc before restore {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.db"
-                keep.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(dest, keep)
-                rev = _revision_of(dest)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with z.open(name) as src, open(dest, "wb") as out:
-                shutil.copyfileobj(src, out)
-            if kind == "database":
-                keep_revision_rising(dest, rev, f"program files and database put back from {zpath.name}")
-            done.append(name)
+        needed = sum(manifest['members'][name]['size'] for name, _, _ in destinations)
+        needed += sum(dest.stat().st_size for _, _, dest in destinations if dest.is_file())
+        # Every byte is expanded and fingerprinted in staging before touching destinations.
+        # Each staging folder is beside its destination, including data on a second drive.
+        with ExitStack() as stack:
+            staging_dirs = {}
+            for _, _, dest in destinations:
+                parent = dest.parent
+                parent.mkdir(parents=True, exist_ok=True)
+                if parent not in staging_dirs:
+                    if shutil.disk_usage(parent).free < needed + 16 * 1024**2:
+                        raise ValueError('Not enough disk space to stage the complete restore safely.')
+                    staging_dirs[parent] = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='.bcc-restore-', dir=parent)))
+            staged = []
+            for i, (name, kind, dest) in enumerate(destinations):
+                stage = staging_dirs[dest.parent] / str(i)
+                with stage.open('wb') as out:
+                    _copy_checked_member(z, name, manifest['members'][name], out)
+                if kind == 'database':
+                    checked = sqlite3.connect(stage)
+                    try:
+                        _validate_backup_db(checked)
+                        _relocate_vault_records(checked, cfg, manifest, z, parts)
+                        _validate_backup_db(checked, cfg)
+                    finally:
+                        checked.close()
+                if kind == 'config':
+                    settings = json.loads(stage.read_text(encoding='utf-8-sig'))
+                    restored_data = Path(settings.get('data_dir', 'data'))
+                    if not restored_data.is_absolute():
+                        restored_data = target / restored_data
+                    if restored_data != data:
+                        settings['data_dir'] = str(data)
+                        stage.write_text(json.dumps(settings, indent=2), encoding='utf-8')
+                staged.append((name, kind, dest, stage))
+            for name, kind, dest, stage in staged:
+                rev = 0
+                if kind == 'database' and dest.exists():
+                    keep = data / 'backups' / f"bookcc before restore {_dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f')}.db"
+                    keep.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(dest, keep)
+                    rev = _revision_of(dest)
+                if kind == 'database':
+                    keep_revision_rising(stage, rev, f'restored from {zpath.name}')
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(stage, dest)
+                done.append(name)
     for rel, dest in cleanup:
         dest.unlink(missing_ok=True)
         done.append('removed ' + rel)
@@ -362,7 +445,7 @@ def check_installed(target: Path, expect: str, before: dict) -> dict:
     answers = {}
     try:
         for path in ["/", "/api", "/api/books", "/api/work", "/api/assignments"] + ([f"/api/resume/{first[0]}"] if first else []):
-            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"Host": f"127.0.0.1:{port}"})
+            req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers={"Host": f"127.0.0.1:{port}", 'Cookie': f'bcc_session={web.SESSION}'})
             try:
                 r = opener.open(req, timeout=60)
                 body = r.read()

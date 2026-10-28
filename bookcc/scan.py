@@ -21,6 +21,8 @@ from xml.etree import ElementTree as ET
 
 from .db import book_reader_rows, has_fts, log, meta_get, meta_set, now, revision
 from .names import NameReader, ext_kind, split_ext
+from .security import (bounded_read, zip_admit, zip_read, xml_parse, local_path, relative_path,
+                       contained, MAX_FILE, MAX_TEXT, MAX_PARAGRAPHS)
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 ZIP_LIMIT = 200 * 1024 * 1024
@@ -42,8 +44,9 @@ ROLE_FOLDERS = [
 def docx_text(src) -> list[str]:
     """src: a path or a file-like object."""
     with zipfile.ZipFile(src) as z:
-        xml = z.read("word/document.xml")
-    root = ET.fromstring(xml)
+        zip_admit(z)
+        xml = zip_read(z, "word/document.xml")
+    root = xml_parse(xml)
     paras = []
     for p in root.iter(W + "p"):
         parts = []
@@ -55,21 +58,27 @@ def docx_text(src) -> list[str]:
         t = re.sub(r"\s+", " ", "".join(parts)).strip()
         if t:
             paras.append(t)
+            if len(paras) > MAX_PARAGRAPHS:
+                raise ValueError('Document has too many paragraphs.')
     return paras
 
 
 def plain_text_bytes(raw: bytes) -> list[str]:
+    if len(raw) > MAX_FILE:
+        raise ValueError('Text file exceeds its size limit.')
     for enc in ("utf-8-sig", "cp1252", "latin-1"):
         try:
             txt = raw.decode(enc)
             break
         except UnicodeDecodeError:
             continue
+    if sum(txt.count(c) for c in ('\n', '\r', '\v', '\f', '\x85', '\u2028', '\u2029', '\x1c', '\x1d', '\x1e')) > MAX_PARAGRAPHS:
+        raise ValueError('Text has too many lines.')
     return [re.sub(r"\s+", " ", ln).strip() for ln in txt.splitlines() if ln.strip()]
 
 
 def plain_text(path: str) -> list[str]:
-    return plain_text_bytes(Path(path).read_bytes())
+    return plain_text_bytes(bounded_read(path))
 
 
 class _HTMLText(HTMLParser):
@@ -99,18 +108,21 @@ class _HTMLText(HTMLParser):
         t = re.sub(r"\s+", " ", "".join(self.cur)).strip()
         if t:
             self.parts.append(t)
+            if len(self.parts) > MAX_PARAGRAPHS:
+                raise ValueError('HTML has too many paragraphs.')
         self.cur = []
 
 
 def epub_text(src) -> list[str]:
     """Text of an EPUB in reading (spine) order."""
     with zipfile.ZipFile(src) as z:
+        zip_admit(z)
         names = z.namelist()
         order = []
         try:
-            cont = ET.fromstring(z.read("META-INF/container.xml"))
+            cont = xml_parse(zip_read(z, "META-INF/container.xml"))
             opf_path = next(el.get("full-path") for el in cont.iter() if el.tag.endswith("rootfile"))
-            opf = ET.fromstring(z.read(opf_path))
+            opf = xml_parse(zip_read(z, opf_path))
             base = posixpath.dirname(opf_path)
             items = {el.get("id"): el.get("href") for el in opf.iter() if el.tag.endswith("item")}
             for el in opf.iter():
@@ -121,10 +133,15 @@ def epub_text(src) -> list[str]:
         if not order:
             order = sorted(n for n in names if n.lower().endswith((".xhtml", ".html", ".htm")))
         paras = []
+        used = 0
         for n in order:
             if n in names:
+                data = zip_read(z, n)
+                used += len(data)
+                if used > MAX_TEXT or len(paras) > MAX_PARAGRAPHS:
+                    raise ValueError('EPUB exceeds its total text budget.')
                 h = _HTMLText()
-                h.feed(z.read(n).decode("utf-8", "replace"))
+                h.feed(data.decode("utf-8", "replace"))
                 h.flush()
                 paras += h.parts
     return paras
@@ -147,6 +164,8 @@ def pdf_text(path) -> list[str] | None:
 
 def text_from_bytes(data: bytes, ext: str) -> list[str] | None:
     try:
+        if len(data) > MAX_FILE:
+            raise ValueError('Document exceeds the supported read limit.')
         if ext == ".docx":
             return docx_text(io.BytesIO(data))
         if ext in (".md", ".txt"):
@@ -162,9 +181,7 @@ def text_from_bytes(data: bytes, ext: str) -> list[str] | None:
 
 def read_text(path: str, ext: str) -> list[str] | None:
     try:
-        if ext == ".pdf":
-            return pdf_text(path)
-        return text_from_bytes(Path(path).read_bytes(), ext)
+        return text_from_bytes(bounded_read(path), ext)
     except Exception:
         return None
 
@@ -172,7 +189,7 @@ def read_text(path: str, ext: str) -> list[str] | None:
 READABLE = (".docx", ".md", ".txt", ".epub", ".pdf")
 # The version of the text extraction above. A document read by the same version, unchanged since, is not read again;
 # raising this number makes the next scan read every document again (0.3.x text counts as version 1).
-EXTRACT_VERSION = 1
+EXTRACT_VERSION = 2
 
 
 def long_path(p: str, force: bool = False, nt: bool = os.name == "nt") -> str:
@@ -247,7 +264,8 @@ ROOT_KEYS = {"icloud": "icloud", "dropbox": "moonbook"}
 
 
 def folder_path(cfg, root_kind, rel) -> str:
-    return os.path.join(cfg["roots"][ROOT_KEYS[root_kind]], *rel.replace("/", "\\").split("\\"))
+    root = local_path(cfg['roots'][ROOT_KEYS[root_kind]])
+    return str(contained(root, root / relative_path(rel)))
 
 
 def scan_targets(con, cfg) -> list[tuple[str, str, str]]:
@@ -274,6 +292,7 @@ def scan(con, cfg, who="program", progress=None) -> dict:
     changes = {}                                        # path -> new / back / changed, for "changes since revision N"
 
     def handle(root_kind, base, full, folder_book, rel):
+        contained(base, full)
         name = os.path.basename(full)
         io = long_path(full)
         try:
@@ -400,7 +419,9 @@ def scan(con, cfg, who="program", progress=None) -> dict:
             stats["read_errors"] += 1
             return
         with z:
-            for info in z.infolist():
+            infos = zip_admit(z, member=max_bytes)
+            budget = 0
+            for info in infos:
                 if info.is_dir() or info.file_size > max_bytes:
                     continue
                 mname = posixpath.basename(info.filename)
@@ -409,7 +430,10 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                     continue
                 vpath = f"{full}::{info.filename}"
                 try:
-                    data = z.read(info)
+                    data = zip_read(z, info, max_bytes)
+                    budget += len(data)
+                    if budget > 100 * 1024 * 1024:
+                        raise ValueError('Archive scan exhausted its read budget.')
                 except Exception as ex:          # damaged (half-synced), encrypted, or an unsupported compression
                     stats["read_errors"] += 1
                     stats["unreadable"].append(f"{full} :: {info.filename} ({ex.__class__.__name__})")
@@ -480,6 +504,14 @@ def scan(con, cfg, who="program", progress=None) -> dict:
         top = long_path(folder, force=True)
         for dirpath, dirnames, filenames in os.walk(top):
             dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIRS and not d.startswith("~")]
+            safe_dirs = []
+            for d in dirnames:
+                try:
+                    contained(folder, os.path.join(dirpath, d))
+                    safe_dirs.append(d)
+                except (ValueError, OSError):
+                    stats['unreadable'].append(os.path.join(dirpath, d))
+            dirnames[:] = safe_dirs
             sub = dirpath[len(top):].lstrip("\\/")
             here = os.path.join(folder, sub) if sub else folder
             for fn in filenames:
