@@ -104,6 +104,13 @@ class Installer(unittest.TestCase):
         self.assertEqual(install.version_of(copy), "0.3.2")
         self.assertEqual(sha(copy / "config.json"), cfg_before)
         self.assertEqual(self.record(copy)["accepted"], rec_before["accepted"])
+        con = sqlite3.connect(copy / 'data' / 'bookcc.db')
+        try:
+            for path, fingerprint in con.execute('SELECT vault_path,sha256 FROM accepted'):
+                self.assertTrue(Path(path).is_relative_to(copy / 'data' / 'vault'))
+                self.assertEqual(sha(path), fingerprint)
+        finally:
+            con.close()
         self.assertTrue((copy / "tests" / "test_from_022.py").is_file())             # the old code is in the backup
 
     def test_a_manual_restore_puts_back_exactly_the_earlier_program(self):

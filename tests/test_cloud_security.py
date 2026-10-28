@@ -339,7 +339,8 @@ class DashboardSecurity(unittest.TestCase):
         self.assertEqual(self.request('POST', body='token=' + web.TOKEN)[0], 403)
 
     def test_launcher_login_works_once_and_gives_private_cookie(self):
-        status, headers, _ = self.request('POST', '/session', 'key=' + web.BOOTSTRAP)
+        status, headers, _ = self.request('POST', '/session', 'key=' + web.BOOTSTRAP,
+                                         {'Origin': f'http://127.0.0.1:{self.srv.server_port}'})
         self.assertEqual(status, 303)
         self.assertIn('HttpOnly', headers['Set-Cookie'])
         self.assertIn('SameSite=Strict', headers['Set-Cookie'])
@@ -353,8 +354,10 @@ class DashboardSecurity(unittest.TestCase):
                 self.assertEqual(self.request('POST', '/api/receipts', b'', headers)[0], 400)
 
     def test_cross_origin_login_rejected(self):
-        self.assertEqual(self.request('POST', '/session', 'key=' + web.BOOTSTRAP,
-                                     {'Origin': 'https://unrelated.invalid'})[0], 403)
+        for origin in ('https://unrelated.invalid', 'null', 'http://127.0.0.1:1'):
+            with self.subTest(origin=origin):
+                self.assertEqual(self.request('POST', '/session', 'key=' + web.BOOTSTRAP,
+                                             {'Origin': origin})[0], 403)
 
 
 if __name__ == '__main__':
