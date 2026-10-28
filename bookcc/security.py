@@ -20,6 +20,14 @@ MAX_TEXT = 20 * 1024 * 1024
 MAX_RECEIPT = 5 * 1024 * 1024
 
 
+def filesystem_path(value):
+    """Use extended local Windows spelling for I/O, never for comparisons."""
+    raw = os.fspath(value)
+    if os.name == 'nt' and re.match(r'^[A-Za-z]:[\\/]', raw):
+        return Path('\\\\?\\' + os.path.abspath(raw))
+    return Path(raw)
+
+
 def local_path(value):
     raw = os.fspath(value)
     # BCC itself uses the extended local drive spelling for long Windows paths.
@@ -34,7 +42,7 @@ def local_path(value):
     p = Path(os.path.abspath(raw))
     for part in reversed((p, *p.parents)):
         try:
-            st = part.lstat()
+            st = filesystem_path(part).lstat()
         except FileNotFoundError:
             continue
         if stat.S_ISLNK(st.st_mode) or getattr(st, 'st_reparse_tag', 0) in (0xA0000003, 0xA000000C):
@@ -85,7 +93,7 @@ def vault_path(con, row, cfg=None):
 
 def bounded_read(path, limit=MAX_FILE):
     path = local_path(path)
-    with path.open('rb') as stream:
+    with filesystem_path(path).open('rb') as stream:
         before = os.fstat(stream.fileno())
         if not stat.S_ISREG(before.st_mode) or before.st_size > limit:
             raise ValueError('The file exceeds the supported size limit or is not a regular file.')
@@ -186,6 +194,6 @@ def accepted_bytes(con, row, cfg=None):
 
 def vault_available(con, row):
     try:
-        return vault_path(con, row).is_file()
+        return filesystem_path(vault_path(con, row)).is_file()
     except (ValueError, OSError):
         return False

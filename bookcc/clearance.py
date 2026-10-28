@@ -197,7 +197,12 @@ def create_round(con, code, kind, purpose, reviewers, manuscript=None, prompt=No
         link = ("stated" if sha_src.startswith("stated") else "frozen" if sha_src.startswith("frozen")
                 else "matched-unverified")
     parts = parts or expected_parts(con, code)
-    key = key or _h(code, kind, purpose, sha or manuscript.get("file") or now())
+    if key is None:
+        base_key = _h(code, kind, purpose, sha or manuscript.get("file") or now())
+        key, sequence = base_key, 1
+        while con.execute('SELECT 1 FROM rounds WHERE code=? AND round_key=?', (code, key)).fetchone():
+            sequence += 1
+            key = f'{base_key}:round:{sequence}'
     cur = con.execute("INSERT INTO rounds(code,kind,purpose,manuscript_name,manuscript_version,manuscript_sha,"
                       "manuscript_sha_source,manuscript_link,reviewers,prompt,created,note,round_key,parts)"
                       " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",

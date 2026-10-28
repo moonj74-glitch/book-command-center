@@ -268,6 +268,41 @@ class SecurityTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'bookcc.db'):
                 db.connect(self.cfg)
 
+    def test_legacy_duplicate_rounds_reopen_without_losing_identity(self):
+        self.con.execute('DROP INDEX rounds_scoped_key')
+        ids = [self.con.execute("INSERT INTO rounds(code,round_key,purpose) VALUES('AAA','shared',?)", (purpose,)).lastrowid
+               for purpose in ('First review', 'Second review')]
+        self.con.execute("INSERT INTO reviews(round_id,reviewer,review_key) VALUES(?, 'Synthetic', 'review')", (ids[1],))
+        self.con.commit()
+        self.con.close()
+        reopened = db.connect(self.cfg)
+        try:
+            rows = reopened.execute("SELECT id,round_key,purpose FROM rounds WHERE code='AAA' ORDER BY id").fetchall()
+            self.assertEqual([r['id'] for r in rows], ids)
+            self.assertEqual(len({r['round_key'] for r in rows}), 2)
+            self.assertEqual(reopened.execute('SELECT round_id FROM reviews').fetchone()[0], ids[1])
+            first = clearance.create_round(reopened, 'AAA', 'review', 'Repeated review', ['Synthetic'], manuscript={'file':'same.txt'})
+            second = clearance.create_round(reopened, 'AAA', 'review', 'Repeated review', ['Synthetic'], manuscript={'file':'same.txt'})
+            self.assertNotEqual(first, second)
+        finally:
+            reopened.close()
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows extended-length paths')
+    def test_long_paths_keep_extended_spelling_for_all_file_io(self):
+        long = self.root / ('deep-' + 'x'*80) / ('deep-' + 'y'*80) / ('deep-' + 'z'*80) / 'input.txt'
+        security.filesystem_path(long.parent).mkdir(parents=True)
+        security.filesystem_path(long).write_bytes(b'synthetic long path')
+        original_open, original_lstat = Path.open, Path.lstat
+        def checked(method):
+            def run(path, *args, **kwargs):
+                if len(str(path)) >= 260 and not str(path).startswith('\\\\?\\'):
+                    raise OSError('Synthetic Windows ordinary long-path restriction')
+                return method(path, *args, **kwargs)
+            return run
+        with patch.object(Path, 'open', checked(original_open)), patch.object(Path, 'lstat', checked(original_lstat)):
+            self.assertEqual(security.bounded_read(long), b'synthetic long path')
+            self.assertEqual(security.contained(self.root, security.filesystem_path(long)), long)
+
 
 class DashboardSecurity(unittest.TestCase):
     def setUp(self):

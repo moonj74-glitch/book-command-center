@@ -1,6 +1,7 @@
 """Restore untrusted backups only into their intended synthetic destinations."""
 import hashlib
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -132,3 +133,19 @@ class RestoreSecurity(unittest.TestCase):
         self.assertFalse(extra.exists())
         self.assertEqual(notes.read_bytes(), b'keep')
         self.assertEqual((self.target / 'README.md').read_bytes(), b'old')
+
+    def test_restore_stages_each_file_beside_its_destination(self):
+        external = self.root / 'external-data-volume'
+        external.mkdir()
+        archive = self.archive({'app/README.md': b'app restore', 'vault/TEST/chapter.txt': b'vault restore'})
+        replace = os.replace
+        published = []
+        def same_volume_only(source, dest):
+            self.assertEqual(Path(source).parent.parent, Path(dest).parent,
+                             'Staging must be on the destination filesystem')
+            published.append(str(dest))
+            return replace(source, dest)
+        with patch('bookcc.install._settings', return_value={'_data': str(external)}), patch('bookcc.install.os.replace', side_effect=same_volume_only):
+            install.restore(archive, self.target)
+        self.assertEqual(len(published), 2)
+        self.assertEqual((external / 'vault/TEST/chapter.txt').read_bytes(), b'vault restore')

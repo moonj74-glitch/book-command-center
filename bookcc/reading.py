@@ -19,7 +19,7 @@ from collections import OrderedDict
 
 from . import access
 from .scan import EXTRACT_VERSION, long_path, read_text, sha256
-from .security import vault_path, accepted_bytes
+from .security import vault_path, accepted_bytes, filesystem_path
 
 DEFAULT_CHARS = 20000
 MAX_CHARS = 100000
@@ -77,7 +77,7 @@ def resolve(con, ref: str) -> dict:
     return {"ref": f"A{n}", "kind": "accepted", "row": a, "name": a["src_name"], "book": a["code"], "unit": a["unit"],
             "version": None, "sha256": a["sha256"], "ext": os.path.splitext(a["src_name"])[1].lower(),
             "superseded": bool(a["superseded_at"]),
-            "access": "readable" if a["vault_path"] and vault_path(con, a).is_file() else "missing",
+            "access": "readable" if a["vault_path"] and filesystem_path(vault_path(con, a)).is_file() else "missing",
             "original": f"/api/book/{a['code']}/accepted/{a['unit']}/original"}
 
 

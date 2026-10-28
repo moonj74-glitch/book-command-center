@@ -21,6 +21,7 @@ Also:  py -3 -m bookcc.install --restore BACKUP.zip [TARGET]   puts a backup mad
 from __future__ import annotations
 
 import datetime as _dt
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -290,13 +291,20 @@ def restore(zpath, target: Path, parts=("app", "database", "vault", "config"), r
         cache = _contained(target, 'bookcc/__pycache__') if 'app' in parts else None
         needed = sum(manifest['members'][name]['size'] for name, _, _ in destinations)
         needed += sum(dest.stat().st_size for _, _, dest in destinations if dest.is_file())
-        if shutil.disk_usage(target.parent).free < needed + 16 * 1024**2:
-            raise ValueError('Not enough disk space to stage the complete restore safely.')
         # Every byte is expanded and fingerprinted in staging before touching destinations.
-        with tempfile.TemporaryDirectory(prefix='.bcc-restore-', dir=target.parent) as tmp:
+        # Each staging folder is beside its destination, including data on a second drive.
+        with ExitStack() as stack:
+            staging_dirs = {}
+            for _, _, dest in destinations:
+                parent = dest.parent
+                parent.mkdir(parents=True, exist_ok=True)
+                if parent not in staging_dirs:
+                    if shutil.disk_usage(parent).free < needed + 16 * 1024**2:
+                        raise ValueError('Not enough disk space to stage the complete restore safely.')
+                    staging_dirs[parent] = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='.bcc-restore-', dir=parent)))
             staged = []
             for i, (name, kind, dest) in enumerate(destinations):
-                stage = Path(tmp) / str(i)
+                stage = staging_dirs[dest.parent] / str(i)
                 with stage.open('wb') as out:
                     _copy_checked_member(z, name, manifest['members'][name], out)
                 if kind == 'database':

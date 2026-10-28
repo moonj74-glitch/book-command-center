@@ -230,6 +230,19 @@ def _migrate(con) -> None:
     conflict_cols = {r[1] for r in con.execute('PRAGMA table_info(import_conflicts)')}
     if 'target_id' not in conflict_cols:
         con.execute('ALTER TABLE import_conflicts ADD COLUMN target_id INTEGER')
+    # Old versions allowed repeated manual rounds with the same derived key.
+    # Keep every row and its foreign-key identity; disambiguate only the key.
+    seen = set()
+    for row in con.execute('SELECT id,code,round_key FROM rounds WHERE round_key IS NOT NULL ORDER BY id').fetchall():
+        rid, code, key = row
+        if (code, key) in seen:
+            suffix, candidate = 1, f'{key}:legacy:{rid}'
+            while con.execute('SELECT 1 FROM rounds WHERE code=? AND round_key=?', (code, candidate)).fetchone():
+                suffix += 1
+                candidate = f'{key}:legacy:{rid}:{suffix}'
+            con.execute('UPDATE rounds SET round_key=? WHERE id=?', (candidate, rid))
+            key = candidate
+        seen.add((code, key))
     con.execute('CREATE UNIQUE INDEX IF NOT EXISTS rounds_scoped_key ON rounds(code, round_key)')
     cols = {r[1] for r in con.execute("PRAGMA table_info(accepted)")}
     for col, typ in (("src_mtime", "REAL"), ("decision_source", "TEXT"), ("scope", "TEXT")):
