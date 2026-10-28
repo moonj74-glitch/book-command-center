@@ -1,0 +1,634 @@
+"""What the program knows and the few decisions Jason can record."""
+from __future__ import annotations
+
+import datetime as _dt
+import hashlib
+import zipfile
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+from . import clearance, handoff
+from .db import STAGES, has_fts, log, meta_get, meta_set, now
+from .scan import long_path, read_text, sha256
+
+CANDIDATE_ROLES = ("chapter", "manuscript")
+UNIT_ORDER = ["FM", "PRO", "INT"] + [f"C{i}" for i in range(1, 200)] + ["CON", "EPI", "AFT", "NOTES", "BIB", "IDX", "BM", "M", "COVER", "OUTLINE"]
+
+
+def unit_key(u: str):
+    if u in UNIT_ORDER:
+        return (UNIT_ORDER.index(u), "")
+    m = re.match(r"IL(\d+)", u or "")
+    if m:
+        return (500 + int(m.group(1)), "")
+    return (900, u or "")
+
+
+def unit_label(u: str) -> str:
+    names = {"M": "Full manuscript", "INT": "Introduction", "CON": "Conclusion", "PRO": "Prologue",
+             "EPI": "Epilogue", "AFT": "Afterword", "FM": "Front matter", "BM": "Back matter", "NOTES": "Notes",
+             "BIB": "Bibliography", "IDX": "Index", "COVER": "Cover", "OUTLINE": "Chapter map"}
+    if u in names:
+        return names[u]
+    m = re.match(r"C(\d+)$", u or "")
+    if m:
+        return f"Chapter {m.group(1)}"
+    m = re.match(r"IL(\d+)$", u or "")
+    if m:
+        return f"Interlude {m.group(1)}"
+    return u or "?"
+
+
+def fmt_time(ts) -> str:
+    if ts is None:
+        return ""
+    return _dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+# ---------------------------------------------------------------- units
+def book_units(con, code: str, include_all: bool = False) -> list[dict]:
+    files = con.execute(
+        "SELECT * FROM files WHERE book=? AND present=1 AND unit IS NOT NULL", (code,)).fetchall()
+    acc = {r["unit"]: r for r in con.execute(
+        "SELECT * FROM accepted WHERE code=? AND superseded_at IS NULL", (code,))}
+    units = {}
+    for f in files:
+        units.setdefault(f["unit"], []).append(f)
+    for u in acc:
+        units.setdefault(u, [])
+    out = []
+    for u in sorted(units, key=unit_key):
+        fs = units[u]
+        if not any(f["role"] in CANDIDATE_ROLES for f in fs) and u not in acc and not include_all:
+            continue
+        cands = [f for f in fs if f["role"] in CANDIDATE_ROLES and f["kind"] == "text"]
+        pool = [f for f in cands if f["root_kind"] != "downloads"] or cands
+        newest = max(pool, key=lambda f: (f["mtime"] or 0, f["version"] or 0), default=None)
+        a = acc.get(u)
+        status = "not accepted"
+        if a:
+            status = "accepted"
+            if newest and newest["sha256"] != a["sha256"] and (newest["mtime"] or 0) > (a["src_mtime"] or 0):
+                status = "newer file than accepted"
+        out.append({"unit": u, "label": unit_label(u), "files": fs, "candidates": cands, "newest": newest,
+                    "accepted": a, "status": status,
+                    "title": next((f["title"] for f in sorted(fs, key=lambda f: -(f["mtime"] or 0)) if f["title"]), None)})
+    return out
+
+
+def _ts(s):
+    try:
+        return _dt.datetime.strptime(s, "%Y-%m-%d %H:%M:%S").timestamp()
+    except Exception:
+        return 0
+
+
+# ---------------------------------------------------------------- flags
+def flags(con, code: str | None = None) -> list[dict]:
+    out = []
+    where = "AND book=?" if code else ""
+    args = (code,) if code else ()
+    # 1. same file in several places / repeat downloads
+    rows = con.execute(f"""SELECT sha256, COUNT(*) n, GROUP_CONCAT(path, '\n') paths, MIN(book) book
+        FROM files WHERE present=1 AND fp_method='sha256' {where} GROUP BY sha256 HAVING n>1""", args).fetchall()
+    for r in rows:
+        paths = r["paths"].split("\n")
+        out.append({"book": r["book"], "kind": "copies", "level": "info",
+                    "text": f"The same file is in {r['n']} places", "paths": paths})
+    # 2. filed in another book's folder
+    for f in con.execute(f"""SELECT * FROM files WHERE present=1 AND folder_book IS NOT NULL AND book IS NOT NULL
+            AND book<>folder_book AND override=0 {where.replace('book=?', '(book=? OR folder_book=?)')}""",
+                         args * 2 if code else ()):
+        out.append({"book": f["folder_book"], "kind": "misfiled", "level": "warn",
+                    "text": f"Looks like {f['book']} but is in the {f['folder_book']} folder", "paths": [f["path"]]})
+    # 3. needs a decision
+    for f in con.execute(f"SELECT * FROM files WHERE present=1 AND role='needs-decision' {where.replace('book=?', '(book=? OR folder_book=?)')}",
+                         args * 2 if code else ()):
+        out.append({"book": f["book"] or f["folder_book"], "kind": "needs-decision", "level": "warn",
+                    "text": "Program can't tell which part of the book this is", "paths": [f["path"]], "file_id": f["id"]})
+    # 4. very short chapter files (possible receipt-only or stub)
+    for f in con.execute(f"SELECT * FROM files WHERE present=1 AND role='chapter' AND words IS NOT NULL AND words<300 {where}", args):
+        out.append({"book": f["book"], "kind": "short", "level": "warn",
+                    "text": f"Only {f['words']} words: may be a stub or a 'received' reply, not the chapter", "paths": [f["path"]]})
+    # 5. files without an extension
+    for f in con.execute(f"SELECT * FROM files WHERE present=1 AND kind='no-extension' {where.replace('book=?', '(book=? OR folder_book=?)')}",
+                         args * 2 if code else ()):
+        out.append({"book": f["book"] or f["folder_book"], "kind": "no-extension", "level": "warn",
+                    "text": "File has no extension (Word may not open it)", "paths": [f["path"]]})
+    # 5b. files listed but not read (online-only) - different from missing
+    for r in con.execute(f"""SELECT COALESCE(book, folder_book) b, COUNT(*) n FROM files WHERE present=1
+            AND fp_method LIKE 'cloud-only%' {where.replace('book=?', '(book=? OR folder_book=?)')} GROUP BY b""",
+                         args * 2 if code else ()):
+        out.append({"book": r["b"], "kind": "online-only", "level": "info",
+                    "text": f"{r['n']} file(s) are online-only: listed but not read (not missing). "
+                            "Set the folder to 'Always keep on this device' to read them.", "paths": []})
+    # 6. chapter gaps, accepted-file problems
+    codes = [code] if code else [r["code"] for r in con.execute("SELECT DISTINCT book code FROM files WHERE book IS NOT NULL")]
+    for c in codes:
+        units = book_units(con, c)
+        nums = sorted(int(u["unit"][1:]) for u in units if re.fullmatch(r"C\d+", u["unit"]) and u["candidates"])
+        if nums:
+            missing = [n for n in range(1, nums[-1] + 1) if n not in nums]
+            if missing:
+                out.append({"book": c, "kind": "gap", "level": "warn",
+                            "text": "No file found for chapter " + ", ".join(map(str, missing)), "paths": []})
+        for u in units:
+            a = u["accepted"]
+            if u["status"] == "newer file than accepted":
+                out.append({"book": c, "kind": "newer", "level": "warn",
+                            "text": f"{u['label']}: a newer file exists than the accepted one", "paths": [u["newest"]["path"]]})
+            if a:
+                src = con.execute("SELECT * FROM files WHERE path=?", (a["src_path"],)).fetchone()
+                if src is None or not src["present"]:
+                    out.append({"book": c, "kind": "accepted-source", "level": "info",
+                                "text": f"{u['label']}: the accepted file is no longer at its original place (the vault copy is safe)",
+                                "paths": [a["src_path"]]})
+                elif src["sha256"] and src["sha256"] != a["sha256"]:
+                    out.append({"book": c, "kind": "stale", "level": "warn",
+                                "text": f"{u['label']}: the accepted file was edited after acceptance; checks built on it may be stale",
+                                "paths": [a["src_path"]]})
+    # 7. listings that disagree
+    lc = "WHERE code=?" if code else ""
+    seen = {}
+    for l in con.execute(f"SELECT * FROM listings {lc}", args):
+        key = (l["code"], (l["format"] or "").lower().replace("print", "paperback"))
+        seen.setdefault(key, []).append(l)
+    for (c, fmt), ls in seen.items():
+        if len({(x["status"] or "").lower() for x in ls}) > 1 and len({x["source"] for x in ls}) > 1:
+            out.append({"book": c, "kind": "listing-conflict", "level": "warn",
+                        "text": f"{fmt.title()} listings disagree: " + "; ".join(f"{x['destination']}: {x['status']} ({x['source']})" for x in ls),
+                        "paths": []})
+    return out
+
+
+# ---------------------------------------------------------------- decisions
+DECISION_SOURCES = ["My decision in this dashboard", "My instruction in a chat (note which one)",
+                    "After a review round (note which)", "Imported from an earlier record"]
+
+
+def accept(con, cfg, file_id: int, evidence: str, who: str = "Jason",
+           decision_source: str = DECISION_SOURCES[0], scope: str = "Full text of this part",
+           despite_hold: bool = False) -> dict:
+    f = con.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
+    if not f:
+        raise ValueError("No such file")
+    if not f["book"] or not f["unit"]:
+        raise ValueError("Tell the program which book and part this file is first.")
+    held = con.execute("SELECT * FROM holds WHERE code=? AND cleared_at IS NULL AND (unit IS NULL OR unit='' OR unit=? OR ?='M')",
+                       (f["book"], f["unit"], f["unit"])).fetchall()
+    if held and not despite_hold:
+        raise ValueError(f"{unit_label(f['unit'])} is on hold: " + "; ".join(h["text"] for h in held)
+                         + ". Nothing was accepted. Tick 'accept despite the hold' to go ahead anyway.")
+    zip_path, member = (f["path"].split("::", 1) + [None])[:2]
+    src = long_path(zip_path)                       # paths of 260+ characters open only in this form on Windows
+    if not os.path.exists(src):
+        raise ValueError("The file is no longer at that location. Scan again.")
+    vault_dir = Path(cfg["_data"]) / "vault" / f["book"] / f["unit"]
+    vault_dir.mkdir(parents=True, exist_ok=True)
+    stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    # the vault copy's name is shortened if needed so its own path stays openable (the record keeps the full name)
+    stem, ext = os.path.splitext(f["name"])
+    room = max(20, 235 - len(str(vault_dir)) - len(stamp) - 2 - len(ext))
+    dest = vault_dir / f"{stamp} {stem[:room].rstrip(' .')}{ext}"
+    if member:                     # a document inside a zip pack
+        with zipfile.ZipFile(src) as z:
+            data = z.read(member)
+        digest = hashlib.sha256(data).hexdigest()
+    else:
+        digest = sha256(src)
+    # What you accept must be what the dashboard showed you (its name, date, words and first line come from the
+    # last scan). A file edited since then has different text; scan again and check it before accepting.
+    if (f["fp_method"] or "").startswith("sha256") and f["sha256"] and digest != f["sha256"]:
+        raise ValueError(f"{f['name']} has changed since the last scan, so it isn't the version shown here. "
+                         "Nothing was accepted. Click 'Scan folders now', check the new version, then accept it.")
+    if member:
+        dest.write_bytes(data)
+    else:
+        shutil.copy2(src, dest)
+    if sha256(str(dest)) != digest:
+        dest.unlink(missing_ok=True)
+        raise ValueError("The copy did not match the original; nothing was accepted.")
+    paras = read_text(str(dest), f["ext"]) or []
+    prev = con.execute("SELECT * FROM accepted WHERE code=? AND unit=? AND superseded_at IS NULL",
+                       (f["book"], f["unit"])).fetchone()
+    if prev:
+        con.execute("UPDATE accepted SET superseded_at=? WHERE id=?", (now(), prev["id"]))
+    con.execute("INSERT INTO accepted(code,unit,sha256,src_path,src_name,vault_path,first_line,words,accepted_at,by,evidence,"
+                "src_mtime,decision_source,scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (f["book"], f["unit"], digest, f["path"], f["name"], str(dest), paras[0][:300] if paras else None,
+                 len(" ".join(paras).split()) if paras else None, now(), who, evidence or "(no note)",
+                 os.path.getmtime(src), decision_source, scope or "Full text of this part"))
+    mark_checks_stale(con, f["book"], f"{unit_label(f['unit'])} acceptance changed")
+    clearance.mark_recheck(con, f["book"], f["unit"], f"{unit_label(f['unit'])}: newly accepted file {f['name']} ({now()[:10]})")
+    handoff.mark_outdated(con, cfg, f["book"], f"{unit_label(f['unit'])}: newly accepted file {f['name']} (sha256 {digest[:12]})")
+    log(con, who, "accepted version", f"{f['book']} {f['unit']}",
+        before=prev["src_name"] if prev else None, after=f"{f['name']} (sha256 {digest[:12]})",
+        note=f"{decision_source}; scope: {scope}; {evidence or ''}"
+             + (f" · accepted DESPITE hold(s): {'; '.join(h['text'] for h in held)}" if held else ""))
+    con.commit()
+    return {"vault": str(dest)}
+
+
+def unaccept(con, code, unit, note, who="Jason", cfg=None):
+    prev = con.execute("SELECT * FROM accepted WHERE code=? AND unit=? AND superseded_at IS NULL", (code, unit)).fetchone()
+    if prev:
+        con.execute("UPDATE accepted SET superseded_at=? WHERE id=?", (now(), prev["id"]))
+        mark_checks_stale(con, code, f"{unit_label(unit)} acceptance withdrawn")
+        clearance.mark_recheck(con, code, unit, f"{unit_label(unit)}: acceptance withdrawn ({now()[:10]})")
+        handoff.mark_outdated(con, cfg, code, f"{unit_label(unit)}: acceptance withdrawn")
+        log(con, who, "withdrew acceptance", f"{code} {unit}", before=prev["src_name"], note=note)
+        con.commit()
+
+
+def set_stage(con, code, stage, note, who="Jason"):
+    if stage not in STAGES:
+        raise ValueError("Unknown stage")
+    b = con.execute("SELECT * FROM books WHERE code=?", (code,)).fetchone()
+    con.execute("UPDATE books SET stage=?, stage_source=?, stage_date=? WHERE code=?",
+                (stage, f"confirmed by {who}", now()[:10], code))
+    log(con, who, "stage", code, before=f"{b['stage']} ({b['stage_source']})", after=stage, note=note)
+    con.commit()
+
+
+def set_override(con, path, book, unit, version, note, who="Jason"):
+    f = con.execute("SELECT * FROM files WHERE path=?", (path,)).fetchone()
+    con.execute("INSERT INTO overrides(path,book,unit,version,doc_type,role,note,at) VALUES(?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(path) DO UPDATE SET book=excluded.book, unit=excluded.unit, version=excluded.version, "
+                "role=excluded.role, note=excluded.note, at=excluded.at",
+                (path, book or None, unit or None, version, None,
+                 None if unit else "other", note, now()))
+    role = ("manuscript" if unit == "M" else "chapter") if unit else "other"
+    con.execute("UPDATE files SET book=?, unit=?, version=?, role=?, override=1, confidence='decided by Jason' WHERE path=?",
+                (book or (f["book"] if f else None), unit or None, version, role, path))
+    log(con, who, "identified file", os.path.basename(path), after=f"{book} {unit or '(not a book part)'}", note=note)
+    con.commit()
+
+
+def cleanup_decide(con, item_id, status, note, who="Jason"):
+    con.execute("UPDATE cleanup SET status=?, decided_at=?, note=? WHERE id=?", (status, now(), note, item_id))
+    log(con, who, "cleanup decision", f"item {item_id}", after=status, note=note)
+    con.commit()
+
+
+# ---------------------------------------------------------------- search
+def search(con, q: str, limit=60, book: str | None = None):
+    q = q.strip()
+    if not q:
+        return []
+    only, extra = ("AND f.book=? ", [book.upper()]) if book else ("", [])
+    if has_fts(con):
+        terms = " ".join('"' + t.replace('"', '') + '"' for t in q.split())
+        try:
+            return con.execute(
+                "SELECT f.*, snippet(file_text, 2, '[[', ']]', ' … ', 18) snip FROM file_text "
+                f"JOIN files f ON f.path=file_text.path WHERE file_text MATCH ? AND f.present=1 {only}"
+                "ORDER BY rank LIMIT ?", [terms] + extra + [limit]).fetchall()
+        except sqlite3.OperationalError:
+            pass
+    like = f"%{q}%"
+    return con.execute("SELECT f.*, substr(t.body, max(instr(lower(t.body), lower(?))-80,1), 200) snip "
+                       "FROM files f LEFT JOIN file_text t ON t.path=f.path WHERE f.present=1 AND "
+                       f"(f.name LIKE ? OR t.body LIKE ?) {only}LIMIT ?", [q, like, like] + extra + [limit]).fetchall()
+
+
+# ---------------------------------------------------------------- expected parts (chapter list)
+def parse_parts(spec: str) -> list[str]:
+    """'FM, INT, C1-C15, IL1, CON' -> ['FM','INT','C1',...,'C15','IL1','CON']"""
+    out = []
+    for tok in re.split(r"[,\s]+", (spec or "").upper()):
+        if not tok:
+            continue
+        m = re.fullmatch(r"C(\d+)-C?(\d+)", tok)
+        if m:
+            out += [f"C{i}" for i in range(int(m.group(1)), int(m.group(2)) + 1)]
+        elif re.fullmatch(r"C\d+|IL\d+|FM|PRO|INT|CON|EPI|AFT|BM|NOTES|BIB|IDX", tok):
+            out.append(tok)
+        else:
+            raise ValueError(f"'{tok}' is not a part code (use FM, PRO, INT, C1-C15, IL1, CON, EPI, AFT, NOTES, BIB, IDX, BM)")
+    if len(set(out)) != len(out):
+        raise ValueError("A part is listed twice")
+    return out
+
+
+def expected_parts(con, code) -> list[str]:
+    return [r["unit"] for r in con.execute("SELECT unit FROM expected_parts WHERE code=? ORDER BY ord", (code,))]
+
+
+def set_expected_parts(con, code, spec, note=None, who="Jason", cfg=None):
+    parts = parse_parts(spec)
+    before = expected_parts(con, code)
+    con.execute("DELETE FROM expected_parts WHERE code=?", (code,))
+    for i, u in enumerate(parts):
+        con.execute("INSERT INTO expected_parts(code,unit,ord) VALUES(?,?,?)", (code, u, i))
+    mark_checks_stale(con, code, "the book's chapter list changed")
+    log(con, who, "set chapter list", code, before=", ".join(before) or None, after=", ".join(parts), note=note)
+    if parts != before:                           # packets carry the chapter list
+        handoff.mark_outdated(con, cfg, code, "the book's chapter list changed")
+    con.commit()
+    return parts
+
+
+# ---------------------------------------------------------------- Publishing Checker
+def mark_checks_stale(con, code, reason):
+    con.execute("UPDATE checks SET stale_at=?, stale_reason=? WHERE code=? AND stale_at IS NULL", (now(), reason, code))
+
+
+def check_state(con, chk) -> dict:
+    """A check is current only if every accepted file it used is still the accepted one."""
+    if chk is None:
+        return {"state": "none"}
+    if chk["stale_at"]:
+        return {"state": "stale", "why": chk["stale_reason"]}
+    try:
+        inp = json.loads(chk["inputs"] or "{}")
+    except ValueError:
+        inp = {}
+    now_acc = {r["unit"]: r["sha256"] for r in con.execute(
+        "SELECT unit, sha256 FROM accepted WHERE code=? AND superseded_at IS NULL", (chk["code"],))}
+    used = {p["unit"]: p["sha256"] for p in inp.get("parts", [])}
+    if used != now_acc:
+        return {"state": "stale", "why": "accepted files changed since this check ran"}
+    return {"state": "current"}
+
+
+def latest_check(con, code):
+    chk = con.execute("SELECT * FROM checks WHERE code=? ORDER BY id DESC LIMIT 1", (code,)).fetchone()
+    return chk, check_state(con, chk)
+
+
+def build_manifest(con, cfg, code: str) -> dict:
+    book = con.execute("SELECT * FROM books WHERE code=?", (code,)).fetchone()
+    acc = {r["unit"]: r for r in con.execute("SELECT * FROM accepted WHERE code=? AND superseded_at IS NULL", (code,))}
+    expected = expected_parts(con, code)
+    problems, chapters = [], []
+    if expected:
+        order = expected
+        missing = [u for u in expected if u not in acc]
+        if missing:
+            problems.append("Parts on the chapter list but not accepted yet: " + ", ".join(unit_label(u) for u in missing))
+        extra = [u for u in acc if u not in expected and u not in ("M", "COVER", "OUTLINE")]
+        if extra:
+            problems.append("Accepted parts that are not on the chapter list: " + ", ".join(unit_label(u) for u in extra))
+    else:
+        order = sorted([u for u in acc if u not in ("M", "COVER", "OUTLINE")], key=unit_key)
+        problems.append("No chapter list is set for this book, so the program cannot know that every part is included. "
+                        "Set the chapter list on the book page.")
+    base = Path(cfg["_data"]) / "vault" / code
+    for u in order:
+        a = acc.get(u)
+        if not a:
+            continue
+        ext = Path(a["vault_path"]).suffix.lower()
+        if ext not in (".docx", ".txt"):
+            problems.append(f"{unit_label(u)}: accepted file is {ext}; the Publishing Checker reads only .docx and .txt")
+            continue
+        if re.match(r"IL\d+", u) and not expected:
+            problems.append(f"{unit_label(u)}: interlude position is not known without a chapter list, so it was left out")
+            continue
+        heading = (a["first_line"] or "").strip()
+        if not heading:
+            problems.append(f"{unit_label(u)}: accepted file has no first line to use as the heading")
+            continue
+        chapters.append({"heading": heading, "source": os.path.relpath(a["vault_path"], base).replace("\\", "/"),
+                         "protected": False})
+    heads = [c["heading"] for c in chapters]
+    dups = {h for h in heads if heads.count(h) > 1}
+    if dups:
+        problems.append("Two accepted parts start with the same heading: " + "; ".join(dups))
+    found_ch = sorted(int(u["unit"][1:]) for u in book_units(con, code) if re.fullmatch(r"C\d+", u["unit"]))
+    not_acc = [n for n in found_ch if f"C{n}" not in acc and (not expected or f"C{n}" in expected)]
+    if not_acc and not expected:
+        problems.append("Chapters found but not accepted yet: " + ", ".join(map(str, not_acc)))
+    manifest = {"manifest_version": 1, "title": f"{book['title']} ({code}), accepted parts as of {now()}",
+                "sources_include_heading": True, "chapters": chapters}
+    base.mkdir(parents=True, exist_ok=True)
+    path = base / "publishing-checker-manifest.json"
+    path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    log(con, "program", "built Publishing Checker manifest", code,
+        note=f"{len(chapters)} parts; {len(problems)} problem(s)")
+    con.commit()
+    return {"path": str(path), "chapters": len(chapters), "problems": problems}
+
+
+def run_check(con, cfg, code: str) -> dict:
+    man = build_manifest(con, cfg, code)
+    m = con.execute("SELECT * FROM accepted WHERE code=? AND unit='M' AND superseded_at IS NULL", (code,)).fetchone()
+    if not m:
+        return {"result": "NOT RUN", "message": "Accept the full manuscript (unit M) first; the check compares it with the accepted chapters.", **man}
+    checker = cfg.get("publishing_checker_dir")
+    if not checker or not os.path.isdir(os.path.join(checker, "publishing_checker")):
+        return {"result": "NOT RUN", "message": f"Publishing Checker not found at {checker}", **man}
+    reports = Path(cfg["_data"]) / "reports"
+    reports.mkdir(parents=True, exist_ok=True)
+    base_name = f"{code} checker {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    rpt, k = reports / f"{base_name}.txt", 2
+    while rpt.exists():
+        rpt, k = reports / f"{base_name} ({k}).txt", k + 1
+    proc = subprocess.run([sys.executable, "-m", "publishing_checker", man["path"], m["vault_path"], "--save-report", str(rpt)],
+                          cwd=checker, capture_output=True, text=True, timeout=600)
+    raw = {0: "PASS", 1: "DIFFERENCES", 2: "ERROR - CHECK INCOMPLETE"}.get(proc.returncode, f"ERROR (exit {proc.returncode})")
+    certified = proc.returncode == 0 and not man["problems"]
+    if proc.returncode == 0 and man["problems"]:
+        result = "NOT CERTIFIED: text matches the parts checked, but the inputs are incomplete"
+    else:
+        result = raw
+    inputs = {"manifest": man["path"], "manuscript": m["vault_path"], "manuscript_sha256": m["sha256"],
+              "checker_result": raw, "expected_parts": expected_parts(con, code),
+              "parts": [dict(unit=a["unit"], sha256=a["sha256"]) for a in con.execute(
+                  "SELECT unit, sha256 FROM accepted WHERE code=? AND superseded_at IS NULL", (code,))]}
+    mark_checks_stale(con, code, "a newer check was run")
+    con.execute("INSERT INTO checks(code,kind,at,result,exit_code,report_path,inputs,certified,problems) VALUES(?,?,?,?,?,?,?,?,?)",
+                (code, "Publishing Checker", now(), result, proc.returncode, str(rpt), json.dumps(inputs),
+                 1 if certified else 0, json.dumps(man["problems"])))
+    log(con, "program", "ran Publishing Checker", code, after=result,
+        note="Text comparison only. A PASS is not publication approval.")
+    con.commit()
+    return {"result": result, "certified": certified, "report": str(rpt), "stdout": proc.stdout[-4000:],
+            "stderr": proc.stderr[-2000:], **man}
+
+
+# ---------------------------------------------------------------- export
+def export(con, cfg) -> dict:
+    out = Path(cfg["_export"])
+    (out / "books").mkdir(parents=True, exist_ok=True)
+    rev = int(meta_get(con, "export_revision", 0)) + 1
+    stamp = _dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+    head = (f"_Exported {stamp} (Arizona time) · revision {rev} · Book Command Center._  \n"
+            f"_Last folder scan: {meta_get(con, 'last_scan', 'never')}. A listing here is not proof that a file is "
+            f"accessible. Stages marked 'imported, unconfirmed' come from the Oct 5 Book Catalog and have not been "
+            f"confirmed by Jason in this program._\n")
+    lines = ["# Jason Moon Book Catalog (live)", "", head, "", "| Code | Book | Stage | Accepted parts | Open flags | Where |",
+             "|---|---|---|---|---|---|"]
+    allflags = flags(con)
+    for b in con.execute("SELECT * FROM books ORDER BY COALESCE(catalog_no,999), title"):
+        units = book_units(con, b["code"])
+        acc = sum(1 for u in units if u["accepted"])
+        fl = sum(1 for f in allflags if f["book"] == b["code"] and f["level"] == "warn")
+        from .access import folders as _folders
+        where = " / ".join(f"{'iCloud' if f['root_kind'] == 'icloud' else 'Dropbox'}: {f['rel']} ({f['state']})"
+                           for f in _folders(con, b["code"])) or "no folder registered"
+        stage = b["stage"] + ("" if b["stage_source"].startswith("confirmed") else " (imported, unconfirmed)")
+        scanned = "" if units else " (folders not scanned yet)"
+        lines.append(f"| {b['code']} | {b['title']} | {stage} | {acc} of {len(units)}{scanned} | {fl} | {where} |")
+        _book_page(con, b, units, [f for f in allflags if f["book"] == b["code"]], out / "books" / f"{b['code']}.md", head)
+    (out / "CATALOG.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    meta_set(con, "export_revision", rev)
+    log(con, "program", "exported catalog", str(out), after=f"revision {rev}")
+    con.commit()
+    return {"dir": str(out), "revision": rev}
+
+
+def _book_page(con, b, units, fl, path: Path, head: str):
+    from .access import folders as _folders
+    L = [f"# {b['code']} — {b['title']}", ""]
+    if b["subtitle"]:
+        L += [f"_{b['subtitle']}_", ""]
+    L += [head, "", f"**Stage:** {b['stage']} ({b['stage_source']}, {b['stage_date']})  ",
+          "**Folders:** " + ("; ".join(f"{'iCloud' if f['root_kind'] == 'icloud' else 'Dropbox'}: {f['rel']} ({f['state']})"
+                                         for f in _folders(con, b['code'])) or "none registered"), ""]
+    if units:
+        L += ["## Parts", "", "| Part | Title | Accepted file | Newest file found | Status |", "|---|---|---|---|---|"]
+        for u in units:
+            a = u["accepted"]
+            n = u["newest"]
+            L.append(f"| {u['label']} | {u['title'] or ''} | {a['src_name'] + ' (' + a['accepted_at'][:10] + ')' if a else '—'} | "
+                     f"{n['name'] + ' (' + fmt_time(n['mtime'])[:10] + ')' if n else '—'} | {u['status']} |")
+        L.append("")
+    ls = con.execute("SELECT * FROM listings WHERE code=?", (b["code"],)).fetchall()
+    if ls:
+        L += ["## Editions and stores", "", "| Format | Store | Status | ID / link | Evidence date | Source |", "|---|---|---|---|---|---|"]
+        for l in ls:
+            L.append(f"| {l['format']} | {l['destination']} | {l['status']} | {l['platform_id'] or ''} | {l['evidence_date'] or ''} | {l['source']} |")
+        L.append("")
+    chk, st = latest_check(con, b["code"])
+    if chk:
+        stale = f" **OUT OF DATE: {st['why']}**" if st["state"] == "stale" else ""
+        L += [f"**Last Publishing Checker run:** {chk['result']} on {chk['at']} (text comparison only; not publication approval).{stale}", ""]
+    warn = [f for f in fl if f["level"] == "warn"]
+    if warn:
+        L += ["## Open flags", ""] + [f"- {f['text']}" + (f" — {os.path.basename(f['paths'][0])}" if f["paths"] else "") for f in warn] + [""]
+    path.write_text("\n".join(L), encoding="utf-8")
+
+
+# ---------------------------------------------------------------- backup
+def backup(con, cfg, reason="manual") -> str:
+    d = Path(cfg["_data"]) / "backups"
+    d.mkdir(parents=True, exist_ok=True)
+    # Vault files never change once written, so the mirror only copies new ones.
+    vault, mirror = Path(cfg["_data"]) / "vault", d / "vault-mirror"
+    if vault.exists():
+        for src in vault.rglob("*"):
+            if src.is_file():
+                dst = mirror / src.relative_to(vault)
+                if not dst.exists():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+    dest = d / f"bookcc {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')} {reason}.db"
+    con.commit()
+    b = sqlite3.connect(str(dest))
+    con.backup(b)
+    # The search text is derived data (it is read again from the files), and across the whole catalog it is most
+    # of the database. Leaving it out keeps each backup small; a restore rebuilds it at the next scan.
+    try:
+        b.execute("DROP TABLE IF EXISTS file_text")
+        b.execute("INSERT INTO meta(key,value) VALUES('text_index','left out of this backup') "
+                  "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        b.commit()
+        b.execute("VACUUM")
+    except sqlite3.Error:
+        pass                                    # a full copy is still a good backup
+    b.close()
+    keep = sorted(d.glob("bookcc *.db"))
+    for old in keep[:-40]:
+        old.unlink(missing_ok=True)
+    return str(dest)
+
+
+def verify(con, cfg) -> dict:
+    """Prove the record is whole: database integrity, and every accepted file present in the vault
+    with the fingerprint recorded when it was accepted (restoring it from the backup mirror if needed)."""
+    out = {"database": con.execute("PRAGMA integrity_check").fetchone()[0], "accepted": 0, "ok": 0,
+           "restored_from_mirror": [], "problems": []}
+    vault, mirror = Path(cfg["_data"]) / "vault", Path(cfg["_data"]) / "backups" / "vault-mirror"
+    for a in con.execute("SELECT * FROM accepted"):
+        out["accepted"] += 1
+        p = Path(a["vault_path"])
+        if not p.exists():
+            try:
+                m = mirror / p.relative_to(vault)
+            except ValueError:
+                m = None
+            if m and m.exists() and sha256(str(m)) == a["sha256"]:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(m, p)
+                out["restored_from_mirror"].append(str(p))
+            else:
+                out["problems"].append(f"{a['code']} {a['unit']}: vault copy missing ({p})")
+                continue
+        if sha256(str(p)) != a["sha256"]:
+            out["problems"].append(f"{a['code']} {a['unit']}: vault copy does not match its recorded fingerprint")
+            continue
+        out["ok"] += 1
+    log(con, "program", "verified record", "vault and database",
+        after=f"{out['ok']} of {out['accepted']} accepted files verified; database {out['database']}",
+        note="; ".join(out["problems"]) or None)
+    con.commit()
+    return out
+
+
+def _revision_of(db) -> int:
+    c = sqlite3.connect(str(db))
+    try:
+        return c.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]
+    except sqlite3.Error:
+        return 0
+    finally:
+        c.close()
+
+
+def keep_revision_rising(db, rev_before: int, note: str):
+    """After a restore, the history entry for it is numbered after everything the replaced record had, so the record
+    revision never goes backwards and an AI holding "changes since N" can't miss what comes after the restore."""
+    c = sqlite3.connect(str(db))
+    try:
+        rid = max(rev_before, c.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0]) + 1
+        c.execute("INSERT INTO events(id,at,who,action,target,note) VALUES(?,?,?,?,?,?)",
+                  (rid, now(), "Jason", "restored from a backup", "record", note))
+        c.commit()
+    except sqlite3.Error:
+        pass                                    # a backup without a history table: nothing to keep in order
+    finally:
+        c.close()
+
+
+def restore(cfg, backup_file: str) -> str:
+    data = Path(cfg["_data"])
+    src = Path(backup_file)
+    if not src.exists():
+        raise ValueError("Backup file not found")
+    test = sqlite3.connect(str(src))
+    ok = test.execute("PRAGMA integrity_check").fetchone()[0]
+    test.close()
+    if ok != "ok":
+        raise ValueError(f"Backup failed its integrity check: {ok}")
+    live = data / "bookcc.db"
+    safety = data / "backups" / f"bookcc {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')} before-restore.db"
+    safety.parent.mkdir(parents=True, exist_ok=True)
+    rev = 0
+    if live.exists():
+        shutil.copy2(live, safety)
+        rev = _revision_of(live)
+    shutil.copy2(src, live)
+    keep_revision_rising(live, rev, f"restored the record from the backup {src.name}")
+    db = sqlite3.connect(str(live))
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='file_text'").fetchone():
+        db.execute("INSERT INTO meta(key,value) VALUES('reindex_text','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+        db.commit()                             # the next scan reads every file's text again
+    db.close()
+    return str(safety)
