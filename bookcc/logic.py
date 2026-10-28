@@ -365,6 +365,7 @@ def latest_check(con, code):
 
 
 def build_manifest(con, cfg, code: str) -> dict:
+    from .security import accepted_bytes, contained, vault_path
     book = con.execute("SELECT * FROM books WHERE code=?", (code,)).fetchone()
     acc = {r["unit"]: r for r in con.execute("SELECT * FROM accepted WHERE code=? AND superseded_at IS NULL", (code,))}
     expected = expected_parts(con, code)
@@ -381,12 +382,18 @@ def build_manifest(con, cfg, code: str) -> dict:
         order = sorted([u for u in acc if u not in ("M", "COVER", "OUTLINE")], key=unit_key)
         problems.append("No chapter list is set for this book, so the program cannot know that every part is included. "
                         "Set the chapter list on the book page.")
-    base = Path(cfg["_data"]) / "vault" / code
+    base = contained(Path(cfg["_data"]) / "vault", Path(cfg["_data"]) / "vault" / code)
     for u in order:
         a = acc.get(u)
         if not a:
             continue
-        ext = Path(a["vault_path"]).suffix.lower()
+        try:
+            source_path = vault_path(con, a, cfg)
+            accepted_bytes(con, a, cfg)
+        except (ValueError, OSError) as exc:
+            problems.append(f"{unit_label(u)}: accepted file could not be verified: {exc}")
+            continue
+        ext = source_path.suffix.lower()
         if ext not in (".docx", ".txt"):
             problems.append(f"{unit_label(u)}: accepted file is {ext}; the Publishing Checker reads only .docx and .txt")
             continue
@@ -397,7 +404,7 @@ def build_manifest(con, cfg, code: str) -> dict:
         if not heading:
             problems.append(f"{unit_label(u)}: accepted file has no first line to use as the heading")
             continue
-        chapters.append({"heading": heading, "source": os.path.relpath(a["vault_path"], base).replace("\\", "/"),
+        chapters.append({"heading": heading, "source": os.path.relpath(source_path, base).replace("\\", "/"),
                          "protected": False})
     heads = [c["heading"] for c in chapters]
     dups = {h for h in heads if heads.count(h) > 1}
@@ -423,6 +430,12 @@ def run_check(con, cfg, code: str) -> dict:
     m = con.execute("SELECT * FROM accepted WHERE code=? AND unit='M' AND superseded_at IS NULL", (code,)).fetchone()
     if not m:
         return {"result": "NOT RUN", "message": "Accept the full manuscript (unit M) first; the check compares it with the accepted chapters.", **man}
+    from .security import accepted_bytes, vault_path
+    try:
+        manuscript_path = vault_path(con, m, cfg)
+        accepted_bytes(con, m, cfg)
+    except (ValueError, OSError) as exc:
+        return {"result": "NOT RUN", "message": f"The accepted manuscript could not be verified: {exc}", **man}
     checker = cfg.get("publishing_checker_dir")
     if not checker or not os.path.isdir(os.path.join(checker, "publishing_checker")):
         return {"result": "NOT RUN", "message": f"Publishing Checker not found at {checker}", **man}
@@ -432,7 +445,7 @@ def run_check(con, cfg, code: str) -> dict:
     rpt, k = reports / f"{base_name}.txt", 2
     while rpt.exists():
         rpt, k = reports / f"{base_name} ({k}).txt", k + 1
-    proc = subprocess.run([sys.executable, "-m", "publishing_checker", man["path"], m["vault_path"], "--save-report", str(rpt)],
+    proc = subprocess.run([sys.executable, "-m", "publishing_checker", man["path"], str(manuscript_path), "--save-report", str(rpt)],
                           cwd=checker, capture_output=True, text=True, timeout=600)
     raw = {0: "PASS", 1: "DIFFERENCES", 2: "ERROR - CHECK INCOMPLETE"}.get(proc.returncode, f"ERROR (exit {proc.returncode})")
     certified = proc.returncode == 0 and not man["problems"]
@@ -560,10 +573,15 @@ def verify(con, cfg) -> dict:
     vault, mirror = Path(cfg["_data"]) / "vault", Path(cfg["_data"]) / "backups" / "vault-mirror"
     for a in con.execute("SELECT * FROM accepted"):
         out["accepted"] += 1
-        p = Path(a["vault_path"])
+        from .security import vault_path, contained
+        try:
+            p = vault_path(con, a, cfg)
+        except (ValueError, OSError):
+            out['problems'].append(f"{a['code']} {a['unit']}: vault location is outside this library")
+            continue
         if not p.exists():
             try:
-                m = mirror / p.relative_to(vault)
+                m = contained(mirror, mirror / p.relative_to(vault))
             except ValueError:
                 m = None
             if m and m.exists() and sha256(str(m)) == a["sha256"]:
@@ -609,7 +627,7 @@ def keep_revision_rising(db, rev_before: int, note: str):
         c.close()
 
 
-def _validate_backup_db(con):
+def _validate_backup_db(con, cfg=None):
     """Accept a BCC database, including older versions, before replacing any record."""
     ok = con.execute("PRAGMA integrity_check").fetchone()[0]
     if ok != "ok":
@@ -623,6 +641,13 @@ def _validate_backup_db(con):
     for table, columns in required.items():
         if table not in tables or not columns.issubset({r[1] for r in con.execute(f'PRAGMA table_info("{table}")')}):
             raise ValueError("This file is not a Book Command Center backup.")
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1").fetchone():
+        raise ValueError('Backup contains unexpected database triggers or views.')
+    if cfg:
+        from .security import contained
+        vault = Path(cfg['_data']) / 'vault'
+        for row in con.execute('SELECT vault_path FROM accepted'):
+            contained(vault, row[0])
 
 
 def restore(cfg, backup_file: str) -> str:
@@ -637,14 +662,14 @@ def restore(cfg, backup_file: str) -> str:
     stage = None
     try:
         with closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)) as incoming:
-            _validate_backup_db(incoming)
+            _validate_backup_db(incoming, cfg)
             data.mkdir(parents=True, exist_ok=True)
             fd, name = tempfile.mkstemp(prefix='.restore-', suffix='.db', dir=data)
             os.close(fd)
             stage = Path(name)
             with closing(sqlite3.connect(stage)) as staged:
                 incoming.backup(staged)
-                _validate_backup_db(staged)
+                _validate_backup_db(staged, cfg)
         rev = _revision_of(live) if live.is_file() else 0
         keep_revision_rising(stage, rev, f"restored the record from the backup {src.name}")
         with closing(sqlite3.connect(stage)) as staged:

@@ -81,16 +81,16 @@ def check_physical(fields: dict):
 
 
 # ---------------------------------------------------------------- import conflicts
-def _conflict(con, code, kind, target, field, existing, incoming):
+def _conflict(con, code, kind, target, field, existing, incoming, target_id=None):
     if (existing or "") == (incoming or ""):
         return 0
     # The same difference is raised once: while it is open, and never again after Jason has decided it.
-    dup = con.execute("SELECT 1 FROM import_conflicts WHERE code=? AND kind=? AND target=? AND field=? AND incoming IS ?",
-                      (code, kind, target, field, incoming)).fetchone()
+    dup = con.execute("SELECT 1 FROM import_conflicts WHERE code=? AND kind=? AND target=? AND field=? AND incoming IS ? AND target_id IS ?",
+                      (code, kind, target, field, incoming, target_id)).fetchone()
     if dup:
         return 0
-    con.execute("INSERT INTO import_conflicts(code,kind,target,field,existing,incoming,found_at) VALUES(?,?,?,?,?,?,?)",
-                (code, kind, target, field, existing, incoming, now()))
+    con.execute("INSERT INTO import_conflicts(code,kind,target,field,existing,incoming,found_at,target_id) VALUES(?,?,?,?,?,?,?,?)",
+                (code, kind, target, field, existing, incoming, now(), target_id))
     return 1
 
 
@@ -117,21 +117,33 @@ def resolve_conflict(con, conflict_id, action, reason, who="Jason"):
         raise ValueError("Give a reason for keeping or correcting.")
     if action not in ("keep", "correct"):
         raise ValueError("Unknown action")
+    table, keycol, fields = CORRECTABLE[c['kind']]
+    if c['kind'] == 'review':
+        owner = 'id IN (SELECT v.id FROM reviews v JOIN rounds r ON r.id=v.round_id WHERE r.code=?)'
+    elif c['kind'] == 'observation':
+        owner = 'id IN (SELECT o.id FROM observations o JOIN issues i ON i.issue_id=o.issue_id WHERE i.code=?)'
+    else:
+        owner = 'code=?'
+    rows = con.execute(f'SELECT id FROM {table} WHERE {keycol}=? AND {owner}' + (' AND id=?' if c['target_id'] is not None else ''),
+                       (c['target'], c['code']) + ((c['target_id'],) if c['target_id'] is not None else ())).fetchall()
+    if len(rows) != 1:
+        raise ValueError('This conflict does not identify exactly one record in this book.')
+    target_id = rows[0][0]
     if action == "correct" and c["kind"] == "finding" and c["field"] == "category":
         update_issue(con, c["target"], {"category": c["incoming"]}, who=who)    # category rules still apply
     elif action == "correct":
         table, keycol, fields = CORRECTABLE[c["kind"]]
         if c["field"] not in fields:
             raise ValueError("That field can't be corrected here")
-        con.execute(f"UPDATE {table} SET {c['field']}=? WHERE {keycol}=?", (c["incoming"], c["target"]))
+        con.execute(f"UPDATE {table} SET {c['field']}=? WHERE id=?", (c["incoming"], target_id))
     if action == "correct" and c["kind"] == "finding":                          # later imports compare with the correction
         row = con.execute("SELECT * FROM issues WHERE issue_id=?", (c["target"],)).fetchone()
         snap = json.loads(row["imported_fields"]) if row["imported_fields"] else {f: row[f] for f in FINDING_FIELDS}
         snap[c["field"]] = c["incoming"]
         con.execute("UPDATE issues SET imported_fields=? WHERE issue_id=?", (json.dumps(snap), c["target"]))
     if action == "correct" and c["kind"] == "round" and c["field"] == "manuscript_sha":
-        con.execute("UPDATE rounds SET manuscript_link='stated', manuscript_sha_source=? WHERE round_key=?",
-                    ("corrected from a findings file", c["target"]))
+        con.execute("UPDATE rounds SET manuscript_link='stated', manuscript_sha_source=? WHERE id=?",
+                    ("corrected from a findings file", target_id))
     con.execute("UPDATE import_conflicts SET status=?, decided_at=?, reason=? WHERE id=?",
                 ("corrected" if action == "correct" else "kept", now(), reason, conflict_id))
     log(con, who, "import conflict " + ("corrected" if action == "correct" else "kept existing"),
@@ -200,12 +212,15 @@ def create_round(con, code, kind, purpose, reviewers, manuscript=None, prompt=No
 def record_review(con, round_id, reviewer, file_name=None, file_sha=None, scope=None, coverage=None, note=None,
                   parts_covered=None, key=None, who="Jason"):
     key = key or file_sha or _h(round_id, reviewer, file_name or now())
-    old = con.execute("SELECT * FROM reviews WHERE review_key=?", (key,)).fetchone()
+    owner = con.execute('SELECT code FROM rounds WHERE id=?', (round_id,)).fetchone()
+    if not owner:
+        raise ValueError('No such review round.')
+    old = con.execute("SELECT * FROM reviews WHERE round_id=? AND review_key=?", (round_id, key)).fetchone()
     if old:
         code = con.execute("SELECT code FROM rounds WHERE id=?", (old["round_id"],)).fetchone()[0]
         for field, val in (("reviewer", reviewer), ("file_name", file_name), ("file_sha", file_sha), ("coverage", coverage)):
             if val is not None:
-                _conflict(con, code, "review", key, field, old[field], val)
+                _conflict(con, code, "review", key, field, old[field], val, old['id'])
         con.commit()
         return key
     con.execute("INSERT INTO reviews(round_id,reviewer,file_name,file_sha,scope,coverage,received,note,parts_covered,review_key)"
@@ -258,11 +273,11 @@ def _add_observations(con, code, issue_id, observations, round_id=None):
         rk = o.get("review_key") or None
         if not rk or rk not in known_reviews:
             unlinked += 1                      # shown as a review gap until the review it names is recorded
-        old = con.execute("SELECT * FROM observations WHERE obs_key=?", (k,)).fetchone()
+        old = con.execute("SELECT * FROM observations WHERE issue_id=? AND obs_key=?", (issue_id, k)).fetchone()
         if old:
             for field in ("observation", "review_key", "review_locator", "reviewer"):
                 if o.get(field) is not None:
-                    _conflict(con, code, "observation", k, field, old[field], o.get(field))
+                    _conflict(con, code, "observation", k, field, old[field], o.get(field), old['id'])
             continue
         con.execute("INSERT INTO observations(issue_id,reviewer,observation,review_locator,remedy,review_file,obs_key,added,review_key)"
                     " VALUES(?,?,?,?,?,?,?,?,?)",
@@ -458,7 +473,7 @@ def import_findings(con, code, payload, round_id=None, who="Claude (import)") ->
                     con.execute("UPDATE rounds SET manuscript_link='stated', manuscript_sha_source=? WHERE id=?",
                                 ("stated in a later findings file", existing["id"]))
                 else:
-                    _conflict(con, code, "round", key, "manuscript_sha", existing["manuscript_sha"], ms["sha256"])
+                    _conflict(con, code, "round", key, "manuscript_sha", existing["manuscript_sha"], ms["sha256"], existing['id'])
         else:
             sha, _ = _manuscript_sha(con, code, ms)
             key = _h(code, rnd.get("kind"), rnd.get("purpose"), sha or ms.get("file"))
@@ -467,6 +482,8 @@ def import_findings(con, code, payload, round_id=None, who="Claude (import)") ->
             con, code, rnd.get("kind") or "other", rnd.get("purpose"),
             rnd.get("expected_reviewers") or rnd.get("reviewers") or [], manuscript=ms, prompt=rnd.get("prompt"),
             key=key, parts=rnd.get("parts"), who=who)
+    if round_id and not con.execute('SELECT 1 FROM rounds WHERE id=? AND code=?', (round_id, code)).fetchone():
+        raise ValueError('That review round does not belong to this book.')
     if not round_id and payload.get("issues"):
         raise ValueError("Findings must belong to a review round: include a 'round' section or choose a round.")
     for rv in payload.get("reviews") or []:
@@ -509,7 +526,7 @@ def import_findings(con, code, payload, round_id=None, who="Claude (import)") ->
 def _unlinked(con, code):
     return con.execute("SELECT COUNT(*) FROM observations o JOIN issues i ON i.issue_id=o.issue_id "
                        "WHERE i.code=? AND (o.review_key IS NULL OR o.review_key='' OR NOT EXISTS "
-                       "(SELECT 1 FROM reviews r WHERE r.review_key=o.review_key))", (code,)).fetchone()[0]
+                       "(SELECT 1 FROM reviews r WHERE r.review_key=o.review_key AND r.round_id=i.round_id))", (code,)).fetchone()[0]
 
 
 def summary(con, code) -> dict:

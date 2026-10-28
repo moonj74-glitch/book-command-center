@@ -143,10 +143,12 @@ def original(con, file_id):
         raise LookupError("No file with that ID")
     if not f["present"]:
         raise PermissionError(f"{f['name']}: not found in a registered folder at the last scan")
+    from .security import registered_path, connection_config
+    registered_path(con, connection_config(con), f)
     state = access.file_access_now(f)
     if state != "readable":
         raise PermissionError(f"{f['name']}: {access.ACCESS_TEXT.get(state, state)}")
-    data = handoff._read_bytes(f)
+    data = handoff._read_bytes(f, con=con)
     if (f["fp_method"] or "").startswith("sha256") and hashlib.sha256(data).hexdigest() != f["sha256"]:
         raise PermissionError(f"{f['name']} has changed since the last scan; ask Jason to scan again so its new "
                               "fingerprint is on record")
@@ -164,8 +166,14 @@ def _accepted_row(con, code, unit):
 
 def accepted(con, code, unit):
     a = _accepted_row(con, code, unit)
-    ok = bool(a["vault_path"]) and os.path.exists(a["vault_path"])
-    paras = read_text(a["vault_path"], os.path.splitext(a["src_name"])[1].lower()) if ok else None
+    from .security import accepted_bytes
+    from .scan import text_from_bytes
+    try:
+        data = accepted_bytes(con, a)
+        ok = True
+    except FileNotFoundError:
+        data, ok = b'', False
+    paras = text_from_bytes(data, os.path.splitext(a["src_name"])[1].lower()) if ok else None
     return {"book": a["code"], "unit": a["unit"], "label": logic.unit_label(a["unit"]), "name": a["src_name"],
             "sha256": a["sha256"], "accepted_at": a["accepted_at"], "by": a["by"], "decision_source": a["decision_source"],
             "scope": a["scope"], "access": "readable" if ok else "missing",
@@ -176,9 +184,9 @@ def accepted(con, code, unit):
 
 def accepted_original(con, code, unit):
     a = _accepted_row(con, code, unit)
+    from .security import accepted_bytes
     try:
-        with open(a["vault_path"], "rb") as fh:
-            data = fh.read()
+        data = accepted_bytes(con, a)
     except OSError:
         raise PermissionError(f"The vault copy of {a['src_name']} is missing: run Verify Record")
     if hashlib.sha256(data).hexdigest() != a["sha256"]:
@@ -262,7 +270,7 @@ def route(con, path, query):
         if parts == ["assignments"]:
             return 200, {"assignments": assign.assignments(con, q("book"))}
         if parts[0] == "assignment" and len(parts) == 2:
-            return 200, dict(assign.card(con, int(parts[1])), receipts=[
+            return 200, dict(assign.card(con, int(parts[1]), with_token=False), receipts=[
                 assign.receipt_view(con, r[0]) for r in con.execute("SELECT id FROM receipts WHERE assignment_id=? ORDER BY id", (int(parts[1]),))])
         if parts[0] == "receipt" and len(parts) == 2:
             return 200, assign.receipt_view(con, int(parts[1]))

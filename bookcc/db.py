@@ -69,10 +69,10 @@ CREATE TABLE IF NOT EXISTS rounds (
   parts TEXT, manuscript_sha_source TEXT, manuscript_link TEXT);
 CREATE TABLE IF NOT EXISTS reviews (
   id INTEGER PRIMARY KEY, round_id INTEGER, reviewer TEXT, file_name TEXT, file_sha TEXT, scope TEXT,
-  coverage TEXT, received TEXT, note TEXT, parts_covered TEXT, review_key TEXT UNIQUE);
+  coverage TEXT, received TEXT, note TEXT, parts_covered TEXT, review_key TEXT, UNIQUE(round_id, review_key));
 CREATE TABLE IF NOT EXISTS observations (
   id INTEGER PRIMARY KEY, issue_id TEXT, reviewer TEXT, observation TEXT, review_locator TEXT, remedy TEXT,
-  review_file TEXT, obs_key TEXT UNIQUE, added TEXT, review_key TEXT);
+  review_file TEXT, obs_key TEXT, added TEXT, review_key TEXT, UNIQUE(issue_id, obs_key));
 CREATE TABLE IF NOT EXISTS import_conflicts (
   id INTEGER PRIMARY KEY, code TEXT, kind TEXT, target TEXT, field TEXT, existing TEXT, incoming TEXT,
   found_at TEXT, status TEXT DEFAULT 'open', decided_at TEXT, reason TEXT);
@@ -148,10 +148,19 @@ def load_config(app_dir: Path | None = None) -> dict:
     return cfg
 
 
+class BCCConnection(sqlite3.Connection):
+    """Retain the trusted configuration separately from imported database rows."""
+
+
 def connect(cfg: dict) -> sqlite3.Connection:
     data = Path(cfg["_data"])
-    data.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(data / "bookcc.db"), check_same_thread=False)
+    try:
+        data.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(data / "bookcc.db"), check_same_thread=False, factory=BCCConnection)
+    except (sqlite3.OperationalError, OSError) as ex:
+        raise RuntimeError(f"Book Command Center could not open its database at {data / 'bookcc.db'}. "
+                           "Check that the data folder is available and writable; no new empty library was substituted.") from ex
+    con.bcc_config = cfg
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
@@ -205,6 +214,23 @@ def _migrate(con) -> None:
     if "text_ver" not in fcols:           # 0.4: which text extractor read it (0.3.x text is extractor version 1)
         con.execute("ALTER TABLE files ADD COLUMN text_ver INTEGER")
         con.execute("UPDATE files SET text_ver=1")
+    for table, old, constraint in (
+        ('reviews', 'review_key TEXT UNIQUE', 'UNIQUE(round_id, review_key)'),
+        ('observations', 'obs_key TEXT UNIQUE', 'UNIQUE(issue_id, obs_key)'),
+    ):
+        sql = con.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone()[0]
+        if old in sql:
+            columns = ','.join('"' + r[1] + '"' for r in con.execute(f'PRAGMA table_info({table})'))
+            replacement = sql.replace(old, old.replace(' UNIQUE', ''))
+            replacement = replacement.rsplit(')', 1)[0] + ', ' + constraint + ')'
+            con.execute(f'ALTER TABLE {table} RENAME TO {table}_scope_upgrade')
+            con.execute(replacement)
+            con.execute(f'INSERT INTO {table} ({columns}) SELECT {columns} FROM {table}_scope_upgrade')
+            con.execute(f'DROP TABLE {table}_scope_upgrade')
+    conflict_cols = {r[1] for r in con.execute('PRAGMA table_info(import_conflicts)')}
+    if 'target_id' not in conflict_cols:
+        con.execute('ALTER TABLE import_conflicts ADD COLUMN target_id INTEGER')
+    con.execute('CREATE UNIQUE INDEX IF NOT EXISTS rounds_scoped_key ON rounds(code, round_key)')
     cols = {r[1] for r in con.execute("PRAGMA table_info(accepted)")}
     for col, typ in (("src_mtime", "REAL"), ("decision_source", "TEXT"), ("scope", "TEXT")):
         if col not in cols:
