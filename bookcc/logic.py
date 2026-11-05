@@ -425,6 +425,35 @@ def build_manifest(con, cfg, code: str) -> dict:
     return {"path": str(path), "chapters": len(chapters), "problems": problems}
 
 
+def checker_verdict(returncode: int, report_text: str = "", stdout: str = "") -> str:
+    """Publishing Checker's own verdict. Exit 0 means PASS *or* PASS (LIMITED COVERAGE); only the report's
+    last 'RESULT:' line tells them apart (Publishing Checker's documented contract), so it is read here.
+    An exit 0 without a recognisable result line is not treated as a pass."""
+    lines = [ln.strip() for ln in (report_text or stdout or "").splitlines() if ln.strip().startswith("RESULT:")]
+    last = lines[-1][len("RESULT:"):].strip() if lines else ""
+    if returncode == 0:
+        if last == "PASS":
+            return "PASS"
+        if last.startswith("PASS (LIMITED COVERAGE)"):
+            return "PASS (LIMITED COVERAGE)"
+        return "PASS? (no result line)"
+    return {1: "DIFFERENCES", 2: "ERROR - CHECK INCOMPLETE"}.get(returncode, f"ERROR (exit {returncode})")
+
+
+def check_outcome(verdict: str, problems: list) -> tuple[str, bool]:
+    """What the dashboard shows, and whether it is certified: only a full PASS on complete inputs is."""
+    if verdict == "PASS":
+        if problems:
+            return "NOT CERTIFIED: text matches the parts checked, but the inputs are incomplete", False
+        return "PASS", True
+    if verdict == "PASS (LIMITED COVERAGE)":
+        return ("NOT CERTIFIED: PASS (LIMITED COVERAGE) - the supported text matches, but the files also hold "
+                "content the checker could not compare (listed in the report)"), False
+    if verdict == "PASS? (no result line)":
+        return "NOT CERTIFIED: the checker finished without a RESULT line in its report, so its result is unknown", False
+    return verdict, False
+
+
 def run_check(con, cfg, code: str) -> dict:
     man = build_manifest(con, cfg, code)
     m = con.execute("SELECT * FROM accepted WHERE code=? AND unit='M' AND superseded_at IS NULL", (code,)).fetchone()
@@ -447,12 +476,12 @@ def run_check(con, cfg, code: str) -> dict:
         rpt, k = reports / f"{base_name} ({k}).txt", k + 1
     proc = subprocess.run([sys.executable, "-m", "publishing_checker", man["path"], str(manuscript_path), "--save-report", str(rpt)],
                           cwd=checker, capture_output=True, text=True, timeout=600)
-    raw = {0: "PASS", 1: "DIFFERENCES", 2: "ERROR - CHECK INCOMPLETE"}.get(proc.returncode, f"ERROR (exit {proc.returncode})")
-    certified = proc.returncode == 0 and not man["problems"]
-    if proc.returncode == 0 and man["problems"]:
-        result = "NOT CERTIFIED: text matches the parts checked, but the inputs are incomplete"
-    else:
-        result = raw
+    try:
+        report_text = rpt.read_text(encoding="utf-8") if rpt.exists() else ""
+    except OSError:
+        report_text = ""
+    raw = checker_verdict(proc.returncode, report_text, proc.stdout)
+    result, certified = check_outcome(raw, man["problems"])
     inputs = {"manifest": man["path"], "manuscript": m["vault_path"], "manuscript_sha256": m["sha256"],
               "checker_result": raw, "expected_parts": expected_parts(con, code),
               "parts": [dict(unit=a["unit"], sha256=a["sha256"]) for a in con.execute(

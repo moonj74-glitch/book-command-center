@@ -78,6 +78,15 @@ def sync_books(con, data) -> int:
 
 
 def seed(con, force: bool = False) -> int:
+    if not SEED.exists():
+        # The book catalog is private and is not part of the source repository: a clean checkout starts with
+        # an empty register (said once in the log) instead of failing. Placing the catalog at SEED later seeds it.
+        if not meta_get(con, "seed_missing_noted"):
+            log(con, "program", "no starting catalog", "catalog",
+                note=f"{SEED} was not found, so the register starts empty. Put the private catalog file there to import it.")
+            meta_set(con, "seed_missing_noted", now())
+            con.commit()
+        return 0
     data = json.loads(SEED.read_text(encoding="utf-8"))
     if meta_get(con, "seeded") and not force:
         sync_books(con, data)
