@@ -44,6 +44,84 @@ def _first_settings(app=None):
         shutil.copy2(folder / "config.example.json", folder / "config.json")
 
 
+_RUNNING = []          # the running lock, held until this program ends
+
+
+def _hold_running_lock(cfg, cmd):
+    """Only one copy scans or serves at a time. If another holds the lock it is running, perhaps still scanning before
+    its dashboard opens, or busy: a second start opens it (or says it is on its way) instead of scanning beside it."""
+    from .db import running_lock
+    f = running_lock(cfg["_data"])
+    if f is not None:
+        _RUNNING.append(f)
+        return None
+    port = int(cfg.get("port", 8765))
+    url = f"http://127.0.0.1:{port}/"
+    if cmd == "scan":
+        print("Book Command Center is running in another window. Use Scan folders now in its dashboard "
+              f"({url}), or close it first.")
+        return 1
+    try:
+        import socket
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            answering = True
+    except OSError:
+        answering = False
+    if answering:
+        print(f"Book Command Center is already running at {url}")
+        print("Opening it in your browser. Its own window is open somewhere; you can close this one.")
+        if not os.environ.get("BCC_NO_BROWSER"):
+            import webbrowser
+            from .web import issue_login_key
+            webbrowser.open(url + "#" + issue_login_key(cfg))   # signs this browser in, once
+    else:
+        print("Book Command Center is already starting in another window: it scans first, then opens the dashboard "
+              "by itself. You can close this window.")
+    return 0
+
+
+def _already_running(cfg):
+    """Started again while it is already running (a second double-click): open the running dashboard instead of
+    scanning beside it and failing on the busy port. Returns an exit code to stop with, or None to carry on."""
+    import json
+    import socket
+    import urllib.request
+    port = int(cfg.get("port", 8765))
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            pass
+    except OSError:
+        return None                                              # the port is free: start normally
+    url = f"http://127.0.0.1:{port}/"
+    import urllib.error
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        req = urllib.request.Request(url + "api", headers={"Host": f"127.0.0.1:{port}"})
+        try:
+            program = json.loads(opener.open(req, timeout=8).read().decode("utf-8")).get("program", "")
+        except urllib.error.URLError as ex:                      # a timeout while connecting comes wrapped
+            raise ex.reason if isinstance(ex.reason, (socket.timeout, TimeoutError)) else ex
+    except (socket.timeout, TimeoutError):                       # something there, but it didn't answer in time
+        print(f"Something on port {port} did not answer in time.")
+        print("If Book Command Center is already open and busy (a scan or a check), wait for it to finish and use "
+              "that window.")
+        print('If it is not, another program may be using the port: close it, or set "port" in config.json.')
+        return 1
+    except Exception:                                            # noqa: BLE001 - anything else on the port
+        program = ""
+    if not program.startswith("Book Command Center"):
+        print(f"Another program is using port {port}, so the dashboard can't start there.")
+        print('Close that program, or give Book Command Center another port: set "port" in config.json (for example 8766).')
+        return 1
+    print(f"{program} is already running at {url}")
+    print("Opening it in your browser. Its own window is open somewhere; you can close this one.")
+    if not os.environ.get("BCC_NO_BROWSER"):
+        import webbrowser
+        from .web import issue_login_key
+        webbrowser.open(url + "#" + issue_login_key(cfg))   # signs this browser in, once (the dashboard needs a sign-in)
+    return 0
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     for stream in (sys.stdout, sys.stderr):        # output piped on Windows: a character its code page lacks is shown
@@ -55,6 +133,14 @@ def main(argv=None) -> int:
     app = os.environ.get("BCC_APP_DIR") or None                 # another app folder: used by the tests
     _first_settings(app)
     cfg = load_config(app)
+    if cmd in ("start", "serve", "scan"):
+        stop = _hold_running_lock(cfg, cmd)
+        if stop is not None:
+            return stop
+    if cmd in ("start", "serve"):
+        stop = _already_running(cfg)
+        if stop is not None:                                     # 0: opened the running one; 1: the port is taken
+            return stop
     if cmd == "restore":
         if len(argv) < 2:
             print("Usage: restore <backup file>")
@@ -169,8 +255,7 @@ def main(argv=None) -> int:
             return 0
     if cmd in ("start", "serve"):
         from .web import serve
-        serve(con, cfg)
-        return 0
+        return serve(con, cfg) or 0
     if cmd == "export":
         r = logic.export(con, cfg)
         print(f"Exported revision {r['revision']} to {r['dir']}")

@@ -624,10 +624,50 @@ def backup(con, cfg, reason="manual") -> str:
     except sqlite3.Error:
         pass                                    # a full copy is still a good backup
     b.close()
-    keep = sorted(d.glob("bookcc *.db"))
-    for old in keep[:-40]:
+    for old in backup_plan(cfg)["remove"]:
         old.unlink(missing_ok=True)
     return str(dest)
+
+
+AUTO_BACKUP = re.compile(r"bookcc (\d{8}-\d{6}) before-scan\.db")      # exactly the name backup() gives them
+RESTORE_COPY = re.compile(r"bookcc (?:(\d{8}-\d{6}) before-restore|before restore (\d{8}-\d{6}))\.db")
+
+
+def backup_plan(cfg, keep_recent=20, keep_weeks=26, keep_restores=10) -> dict:
+    """Which database backups to keep. Automatic ones (made before each scan, named exactly as the program names
+    them): the newest `keep_recent`, and the
+    newest of each of the last `keep_weeks` weeks, so a mistake noticed weeks later can still be undone even when the
+    program is started many times a day. Copies kept before a restore: the newest `keep_restores`. Backups Jason made
+    (Back up now), copies or renamed backups, update backups (.zip) and the vault mirror are never removed, and a name
+    the program did not make (or with an impossible date) is left alone. Changes nothing."""
+    d = Path(cfg["_data"]) / "backups"
+    files = [p for p in d.iterdir() if p.is_file()] if d.is_dir() else []
+    auto, restores = [], []
+    for p in files:
+        r = RESTORE_COPY.fullmatch(p.name)
+        if r:
+            restores.append((r.group(1) or r.group(2), p))
+            continue
+        m = AUTO_BACKUP.fullmatch(p.name)
+        if m:
+            try:
+                _dt.datetime.strptime(m.group(1), "%Y%m%d-%H%M%S")
+            except ValueError:
+                continue                                 # not a date: not one of ours
+            auto.append((m.group(1), p))
+    auto.sort(reverse=True)
+    restores.sort(reverse=True)
+    keep = {p for _, p in auto[:keep_recent]}
+    weeks, cutoff = set(), _dt.datetime.now() - _dt.timedelta(weeks=keep_weeks)
+    for stamp, p in auto:                                # newest first: the first seen in a week is that week's newest
+        when = _dt.datetime.strptime(stamp, "%Y%m%d-%H%M%S")
+        week = tuple(when.isocalendar()[:2])
+        if when >= cutoff and week not in weeks:
+            weeks.add(week)
+            keep.add(p)
+    remove = [p for _, p in auto if p not in keep] + [p for _, p in restores[keep_restores:]]
+    return {"files": len(files), "bytes": sum(p.stat().st_size for p in files), "automatic": len(auto),
+            "remove": remove}
 
 
 def verify(con, cfg) -> dict:

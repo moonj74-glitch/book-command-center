@@ -265,6 +265,55 @@ def ensure_fts(con) -> None:
     con.commit()
 
 
+RUNNING_LOCK = "running.lock"
+
+
+def running_lock(data_dir):
+    """While Book Command Center runs (scanning or serving), it holds a lock on data\\running.lock, so a second start,
+    a second scan or the installer can tell, even before the dashboard answers or while it is busy. Returns the open
+    file (keep it open: the lock ends when it is closed or the program ends), or None if another copy holds it."""
+    path = Path(data_dir) / RUNNING_LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def release_running_lock(f):
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    f.close()
+
+
+def is_running(data_dir) -> bool:
+    """True if another copy holds the running lock (checked by taking and releasing it)."""
+    if not (Path(data_dir) / RUNNING_LOCK).exists():
+        return False
+    f = running_lock(data_dir)
+    if f is None:
+        return True
+    release_running_lock(f)
+    return False
+
+
 def revision(con) -> int:
     """The record revision: the number of the newest entry in the history. Every recorded change (a scan, an
     acceptance, a hold, a receipt...) adds one, so "changes since revision N" is well defined."""

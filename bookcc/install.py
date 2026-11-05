@@ -36,6 +36,7 @@ import zipfile
 from pathlib import Path, PurePath
 
 from .logic import _revision_of, keep_revision_rising, _validate_backup_db   # noqa: E402
+from .security import is_within                                              # noqa: E402
 
 RELEASE = Path(__file__).resolve().parent.parent
 APP_DIRS = ("bookcc", "seed", "docs", "tests")
@@ -96,6 +97,9 @@ def app_files(folder: Path) -> list:
 # ---------------------------------------------------------------- 1. is it in use?
 def in_use(target: Path):
     cfg = _settings(target)
+    from .db import is_running
+    if is_running(cfg["_data"]):
+        return "Book Command Center is running (scanning or open). Close its black window first."
     try:
         with socket.create_connection(("127.0.0.1", int(cfg.get("port", 8765))), timeout=1):
             return f"Book Command Center is running (it answers on port {cfg.get('port', 8765)}). Close its black window first."
@@ -191,7 +195,7 @@ def _app_relative(value):
 def _contained(root, rel):
     root = Path(root).resolve()
     dest = root / _safe_relative(rel)
-    if not dest.resolve().is_relative_to(root):
+    if not is_within(dest.resolve(), root):
         raise ValueError("Backup destination follows a link outside its folder")
     return dest
 
@@ -282,11 +286,11 @@ def _relocate_vault_records(con, cfg, manifest, z, parts):
         old = PurePath(path)
         if not old.is_absolute() or '..' in old.parts:
             raise ValueError('Backup contains an invalid accepted-file path.')
-        if old.is_relative_to(destination):
+        if is_within(old, destination):
             continue
         if 'vault' not in parts or source is None or not source.is_absolute() or '..' in source.parts:
             raise ValueError('Restore the complete vault to relocate this database.')
-        if not old.is_relative_to(source):
+        if not is_within(old, source):
             raise ValueError('Accepted file is outside the backup vault.')
         relative = _safe_relative(old.relative_to(source).as_posix())
         member = manifest['members'].get('vault/' + relative)

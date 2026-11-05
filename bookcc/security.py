@@ -57,9 +57,18 @@ def relative_path(value):
     return Path(*raw.split('/'))
 
 
+def is_within(path, root) -> bool:
+    """path.is_relative_to(root), also on Python 3.8 (is_relative_to arrived in 3.9; the program supports 3.8 and later)."""
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 def contained(root, path):
     root, path = local_path(root), local_path(path)
-    if not path.is_relative_to(root):
+    if not is_within(path, root):
         raise ValueError('The file is outside its authorized folder.')
     return path
 
@@ -74,7 +83,7 @@ def registered_path(con, cfg, row):
     for f in con.execute('SELECT root_kind, rel FROM folders WHERE active=1 AND code=?', (row['folder_book'],)):
         root = local_path(cfg['roots'][keys[f['root_kind']]])
         folder = contained(root, root / relative_path(f['rel']))
-        if base.is_relative_to(folder):
+        if is_within(base, folder):
             return base
     raise PermissionError('This file is outside the active registered book folders.')
 
