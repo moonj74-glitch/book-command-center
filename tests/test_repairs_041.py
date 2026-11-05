@@ -1,6 +1,7 @@
 """0.4.1: the defects an independent review of 0.4.0 found, each shown by a probe before it was repaired (every test in
 Repairs and Restore fails on 0.4.0), and the faults a second review found in those repairs (SecondReview). Each runs on
 its own stand-in PC built from the real folder listings."""
+from tests.private import require; require("seed", "listings")  # noqa: E402,E702
 import json
 import shutil
 import sys

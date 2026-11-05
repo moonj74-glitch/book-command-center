@@ -1,5 +1,6 @@
 """The installer: backs up and proves the backup, replaces only program files, checks the installed copy, and puts
 everything back if a check fails. Each test updates a stand-in earlier install with its own data and settings."""
+from tests.private import require; require("seed", "listings")  # noqa: E402,E702
 import hashlib
 import json
 import shutil

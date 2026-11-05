@@ -1,5 +1,6 @@
 """0.4.0: the two repaired defects and the token-saving release (resume, bounded reads, assignments and work
 receipts, reuse and changes). Each test runs on its own stand-in PC built from the real folder listings."""
+from tests.private import require; require("seed", "listings")  # noqa: E402,E702
 import hashlib
 import json
 import os

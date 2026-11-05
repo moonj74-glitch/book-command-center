@@ -1,4 +1,5 @@
 """Tests for the finishing and source-clearance workflow (findings format schema 3)."""
+from tests.private import require; require("seed", "listings")  # noqa: E402,E702
 import copy
 import json
 import shutil

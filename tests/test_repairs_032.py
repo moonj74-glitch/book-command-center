@@ -1,4 +1,5 @@
 """Repairs in 0.3.2, each tested on a stand-in PC built from the real folder listings (see fixture.py)."""
+from tests.private import require; require("seed", "listings")  # noqa: E402,E702
 import io
 import json
 import shutil

@@ -4,6 +4,7 @@ The stand-in PC is built from real folder listings: the four pilot books, plus T
 (MOC), a book that was never part of the pilot, with its real file names. A few extra folders are added to
 test the folder check: a misspelled folder name, and a folder for a book that has no folder registered.
 """
+from tests.private import require; require("seed", "listings")  # noqa: E402,E702
 import copy
 import hashlib
 import json

@@ -31,7 +31,7 @@ from pathlib import Path
 from . import access, api, assign, handoff, logic
 from .db import connect, load_config
 from .scan import scan
-from .seed import seed
+from .seed import SEED, seed, seed_present
 
 
 def _first_settings(app=None):
@@ -67,6 +67,11 @@ def main(argv=None) -> int:
     n = 0 if cmd == "api" and con.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone() else seed(con)
     if n:
         print(f"First run: imported {n} books from the Book Catalog (stages marked 'imported, unconfirmed').")
+    elif not seed_present() and cmd != "api":  # api output stays machine-readable
+        print(f"No starting catalog at {SEED}: the register starts empty. Place the Book Catalog there and start again to import it.")
+    withdrawn = logic.recheck_certified(con)
+    if withdrawn and cmd != "api":
+        print(f"{withdrawn} earlier Publishing Checker result(s) were limited-coverage passes and are no longer shown as certified (see the event log).")
     if cmd in ("start", "scan", "folders"):
         r = access.folder_check(con, cfg)
         print(f"Folder check (read-only): {r['found']} registered folders found, {len(r['not_found'])} not found, "

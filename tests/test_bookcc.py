@@ -1,4 +1,5 @@
 """Tests for the Book Command Center (run: py -3 -m unittest discover -s tests -t .)."""
+from tests.private import require; require("seed", "listings")  # noqa: E402,E702
 import json
 import os
 import shutil
