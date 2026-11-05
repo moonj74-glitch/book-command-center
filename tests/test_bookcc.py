@@ -18,7 +18,7 @@ from bookcc.scan import scan                  # noqa: E402
 from bookcc.seed import seed                  # noqa: E402
 from tests.fixture import build, make_docx    # noqa: E402
 
-BOOKS = json.loads((APP / "seed" / "books.json").read_text(encoding="utf-8"))["books"]
+BOOKS = json.loads((APP / "seed" / "books.json").read_text(encoding="utf-8"))["books"] if (APP / "seed" / "books.json").is_file() else []   # private; see tests/_private.py
 CHECKER = os.environ.get("PUBLISHING_CHECKER_DIR", r"C:\Users\jason\Documents\Codex\Publishing Checker")
 
 
@@ -276,6 +276,13 @@ class CheckerTests(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+
+
+def setUpModule():
+    """Skipped, with a reason, on a clean checkout: these tests were written against the author's private catalog files."""
+    from tests._private import HAVE_PILOT, HAVE_SEED, REASON
+    if not (HAVE_SEED and HAVE_PILOT):
+        raise unittest.SkipTest(REASON)
 
 if __name__ == "__main__":
     unittest.main()

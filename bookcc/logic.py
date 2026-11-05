@@ -359,6 +359,23 @@ def check_state(con, chk) -> dict:
     return {"state": "current"}
 
 
+def check_coverage(c) -> str:
+    """"full", "limited" or "unknown" for a stored Publishing Checker run. New runs record it; for runs stored before it was
+    recorded (when "certified" was decided from the exit status alone) the saved report's last RESULT line is read instead."""
+    try:
+        inputs = json.loads(c["inputs"] or "{}")
+    except (TypeError, ValueError):
+        inputs = {}
+    if inputs.get("coverage") in ("full", "limited", "none"):
+        return {"none": "unknown"}.get(inputs["coverage"], inputs["coverage"])
+    try:
+        text = Path(c["report_path"]).read_text(encoding="utf-8", errors="replace")
+    except (OSError, TypeError, ValueError):
+        return "unknown"
+    _, cov = interpret_checker(c["exit_code"] if c["exit_code"] is not None else 99, text)
+    return {"none": "unknown"}.get(cov, cov)
+
+
 def latest_check(con, code):
     chk = con.execute("SELECT * FROM checks WHERE code=? ORDER BY id DESC LIMIT 1", (code,)).fetchone()
     return chk, check_state(con, chk)
@@ -425,6 +442,32 @@ def build_manifest(con, cfg, code: str) -> dict:
     return {"path": str(path), "chapters": len(chapters), "problems": problems}
 
 
+def interpret_checker(returncode: int, report_text: str, stdout: str = "") -> tuple[str, str]:
+    """Read Publishing Checker's result. Its exit status is 0 for BOTH "PASS" and "PASS (LIMITED COVERAGE)", so the exit status alone
+    can't say whether everything was checked. The documented contract is: exit 0 = a PASS of either kind, 1 = differences, 2 = error,
+    and the report's last line is exactly one of RESULT: PASS / RESULT: PASS (LIMITED COVERAGE) / RESULT: DIFFERENCES / RESULT: ERROR.
+    Returns (result text, coverage) where coverage is "full" (a plain PASS, nothing left unchecked), "limited", or "none".
+    Anything this does not recognize is NOT a pass: it fails closed."""
+    def last_result(text):
+        for line in reversed([x.strip() for x in (text or "").splitlines() if x.strip()]):
+            if line.startswith("RESULT:"):
+                return line[len("RESULT:"):].strip()
+        return None
+    said = last_result(report_text) or last_result(stdout)
+    if returncode == 1:
+        return ("DIFFERENCES" if said in (None, "DIFFERENCES") else f"ERROR - exit status 1 but the report says {said!r}", "none")
+    if returncode == 2:
+        return ("ERROR - CHECK INCOMPLETE", "none")
+    if returncode != 0:
+        return (f"ERROR (exit {returncode})", "none")
+    if said == "PASS":
+        return ("PASS", "full")
+    if said == "PASS (LIMITED COVERAGE)":
+        return ("PASS (LIMITED COVERAGE)", "limited")
+    return (f"ERROR - CHECK INCOMPLETE: exit status 0 but the report's result line was {said!r}, so this is not treated as a pass"
+            if said else "ERROR - CHECK INCOMPLETE: exit status 0 but no RESULT line was found in the report, so this is not treated as a pass", "none")
+
+
 def run_check(con, cfg, code: str) -> dict:
     man = build_manifest(con, cfg, code)
     m = con.execute("SELECT * FROM accepted WHERE code=? AND unit='M' AND superseded_at IS NULL", (code,)).fetchone()
@@ -447,14 +490,23 @@ def run_check(con, cfg, code: str) -> dict:
         rpt, k = reports / f"{base_name} ({k}).txt", k + 1
     proc = subprocess.run([sys.executable, "-m", "publishing_checker", man["path"], str(manuscript_path), "--save-report", str(rpt)],
                           cwd=checker, capture_output=True, text=True, timeout=600)
-    raw = {0: "PASS", 1: "DIFFERENCES", 2: "ERROR - CHECK INCOMPLETE"}.get(proc.returncode, f"ERROR (exit {proc.returncode})")
-    certified = proc.returncode == 0 and not man["problems"]
-    if proc.returncode == 0 and man["problems"]:
+    report_text = ""
+    try:
+        report_text = rpt.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    raw, coverage = interpret_checker(proc.returncode, report_text, proc.stdout)
+    # Certified means: a FULL pass (not limited coverage), and every part on the chapter list was included.
+    certified = coverage == "full" and not man["problems"]
+    if coverage == "full" and man["problems"]:
         result = "NOT CERTIFIED: text matches the parts checked, but the inputs are incomplete"
+    elif coverage == "limited":
+        result = ("PASS (LIMITED COVERAGE) - NOT CERTIFIED: the supported text matches, but some content in the files was not checked"
+                  + ("; the inputs are also incomplete" if man["problems"] else "") + ". See the report.")
     else:
         result = raw
     inputs = {"manifest": man["path"], "manuscript": m["vault_path"], "manuscript_sha256": m["sha256"],
-              "checker_result": raw, "expected_parts": expected_parts(con, code),
+              "checker_result": raw, "coverage": coverage, "expected_parts": expected_parts(con, code),
               "parts": [dict(unit=a["unit"], sha256=a["sha256"]) for a in con.execute(
                   "SELECT unit, sha256 FROM accepted WHERE code=? AND superseded_at IS NULL", (code,))]}
     mark_checks_stale(con, code, "a newer check was run")
@@ -464,7 +516,7 @@ def run_check(con, cfg, code: str) -> dict:
     log(con, "program", "ran Publishing Checker", code, after=result,
         note="Text comparison only. A PASS is not publication approval.")
     con.commit()
-    return {"result": result, "certified": certified, "report": str(rpt), "stdout": proc.stdout[-4000:],
+    return {"result": result, "certified": certified, "coverage": coverage, "report": str(rpt), "stdout": proc.stdout[-4000:],
             "stderr": proc.stderr[-2000:], **man}
 
 

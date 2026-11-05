@@ -1,0 +1,9 @@
+{
+  "_comment": "Synthetic example of the starting catalog format. The real catalog is private and is not in this repository. Copy this to seed/books.json (or point BCC_SEED at your file) and replace the books.",
+  "books": [
+    {"code": "EXB", "title": "Example Book One", "subtitle": null, "stage": "Chapter work and development", "catalog_no": 1, "aliases": ["Example One"], "working": "Example Book One", "dropbox": null, "pilot": true, "added": "2026-10-05"},
+    {"code": "EXC", "title": "Example Book Two", "stage": "Chapter work and development", "catalog_no": 2, "aliases": [], "working": null, "dropbox": null, "pilot": false}
+  ],
+  "extra_listings": [],
+  "cleanup": []
+}

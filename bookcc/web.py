@@ -13,7 +13,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from http.cookies import SimpleCookie
 
-from . import access, api, assign, clearance, handoff, logic
+from . import access, api, assign, clearance, handoff, logic, seed
 from .db import STAGES, meta_get
 from .scan import scan
 
@@ -80,7 +80,10 @@ def home(msg=None, err=None):
         groups.setdefault(b["stage"], []).append(b)
     nd = sum(1 for f in allflags if f["kind"] == "needs-decision")
     warn = sum(1 for f in allflags if f["level"] == "warn")
-    out = [f"<h1>Books</h1><p class='muted'>{warn} open flags · {nd} files need a decision. "
+    out = []
+    if not groups and seed.seed_missing():
+        out.append("<div class='card warn'><b>No books yet.</b> " + e(seed.SEED_MISSING_NOTE.format(path=seed.seed_path())) + "</div>")
+    out += [f"<h1>Books</h1><p class='muted'>{warn} open flags · {nd} files need a decision. "
            "Stages marked <i>imported</i> come from the Oct 5 Book Catalog and wait for your confirmation. "
            "</p>"]
     pilots = [b for bs in groups.values() for b in bs if b["pilot"]]
@@ -179,9 +182,18 @@ def book_page(code, msg=None, err=None):
             tag = f" <span class='warn'>· out of date ({e(c['stale_reason'])})</span>"
         elif chk and c["id"] == chk["id"] and st["state"] == "stale":
             tag = f" <span class='warn'>· out of date ({e(st['why'])})</span>"
-        cert = " <span class='ok'>· certified complete</span>" if c["certified"] else ""
+        cov = logic.check_coverage(c)
+        if c["certified"] and cov == "full":
+            cert, cls = " <span class='ok'>· certified complete (full pass)</span>", "ok"
+        elif c["certified"]:
+            cert, cls = (" <span class='warn'>· marked certified before coverage was recorded; the report shows "
+                         + ("limited coverage, so this is NOT a full pass" if cov == "limited" else "no readable result line, so open the report to confirm") + "</span>"), "warn"
+        elif cov == "limited":
+            cert, cls = " <span class='warn'>· limited coverage: NOT certified</span>", "warn"
+        else:
+            cert, cls = "", ("bad" if not str(c["result"]).startswith("NOT RUN") else "muted")
         probs = json.loads(c["problems"] or "[]")
-        out.append(f"<div class='small'>{e(c['at'])}: <b>{e(c['result'])}</b>{cert}{tag}"
+        out.append(f"<div class='small'>{e(c['at'])}: <b class='{cls}'>{e(c['result'])}</b>{cert}{tag}"
                    + (f"<br><span class='muted'>Incomplete because: {e('; '.join(probs))}</span>" if probs else "")
                    + f"<br><span class='muted'>{e(c['report_path'])}</span></div>")
     out.append("</div>")

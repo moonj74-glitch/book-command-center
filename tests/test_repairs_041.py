@@ -265,5 +265,12 @@ class Restore(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+
+def setUpModule():
+    """Skipped, with a reason, on a clean checkout: these tests were written against the author's private catalog files."""
+    from tests._private import HAVE_PILOT, HAVE_SEED, REASON
+    if not (HAVE_SEED and HAVE_PILOT):
+        raise unittest.SkipTest(REASON)
+
 if __name__ == "__main__":
     unittest.main()

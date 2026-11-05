@@ -67,6 +67,9 @@ def main(argv=None) -> int:
     n = 0 if cmd == "api" and con.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone() else seed(con)
     if n:
         print(f"First run: imported {n} books from the Book Catalog (stages marked 'imported, unconfirmed').")
+    from . import seed as _seed
+    if _seed.seed_missing():
+        print("Note: " + _seed.SEED_MISSING_NOTE.format(path=_seed.seed_path()))
     if cmd in ("start", "scan", "folders"):
         r = access.folder_check(con, cfg)
         print(f"Folder check (read-only): {r['found']} registered folders found, {len(r['not_found'])} not found, "

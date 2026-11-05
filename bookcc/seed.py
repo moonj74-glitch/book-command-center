@@ -8,6 +8,20 @@ from .db import APP_DIR, log, meta_get, meta_set, now
 
 SEED = APP_DIR / "seed" / "books.json"
 LISTINGS = APP_DIR / "seed" / "listings.json"
+EXAMPLE = APP_DIR / "seed" / "books.example.json"
+SEED_MISSING_NOTE = ("The starting catalog (seed/books.json) is not installed, so there are no books yet. It is private and is not kept "
+                     "in the code repository. Put your catalog file at: {path}  (see seed/books.example.json for the format), "
+                     "then start the program again. Books are added the next time it starts; nothing is lost.")
+
+
+def seed_path() -> Path:
+    """Where the starting catalog is looked for: BCC_SEED if set, otherwise seed/books.json beside the program."""
+    import os
+    return Path(os.environ["BCC_SEED"]) if os.environ.get("BCC_SEED") else SEED
+
+
+def seed_missing() -> bool:
+    return not seed_path().is_file()
 
 
 def sync_locations(con, data) -> int:
@@ -78,7 +92,16 @@ def sync_books(con, data) -> int:
 
 
 def seed(con, force: bool = False) -> int:
-    data = json.loads(SEED.read_text(encoding="utf-8"))
+    """Import the starting catalog. If the catalog file is not there (it is private and not in the repository) the program
+    still starts, with an empty catalog and a clear note, and picks the books up the next time it starts with the file in place."""
+    path = seed_path()
+    if not path.is_file():
+        if not meta_get(con, "seed_missing_noted"):
+            meta_set(con, "seed_missing_noted", now())
+            log(con, "program", "no starting catalog file", "catalog", note=SEED_MISSING_NOTE.format(path=path))
+            con.commit()
+        return 0
+    data = json.loads(path.read_text(encoding="utf-8"))
     if meta_get(con, "seeded") and not force:
         sync_books(con, data)
         sync_locations(con, data)
