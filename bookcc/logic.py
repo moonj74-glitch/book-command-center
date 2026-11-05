@@ -484,6 +484,10 @@ def run_check(con, cfg, code: str) -> dict:
         return {"result": "NOT RUN", "message": f"Publishing Checker not found at {checker}", **man}
     reports = Path(cfg["_data"]) / "reports"
     reports.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        # Publishing Checker saves a report only into a folder no other account can change (its reports quote the
+        # manuscript). A folder created under a group-writable umask would make every check fail to save.
+        os.chmod(reports, 0o700)
     base_name = f"{code} checker {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
     rpt, k = reports / f"{base_name}.txt", 2
     while rpt.exists():
@@ -496,6 +500,14 @@ def run_check(con, cfg, code: str) -> dict:
     except OSError:
         pass
     raw, coverage = interpret_checker(proc.returncode, report_text, proc.stdout)
+    saved = rpt.exists()
+    if proc.returncode == 2 and not saved and "REPORT NOT SAVED" in (proc.stderr or ""):
+        # The comparison ran but its report could not be written (exit 2, so never a pass). Say that, with the checker's
+        # own reason, instead of "check incomplete" and a link to a report that does not exist.
+        why = next((ln.split("REPORT NOT SAVED:", 1)[1].strip() for ln in proc.stderr.splitlines() if "REPORT NOT SAVED:" in ln), "")
+        raw = ("ERROR - REPORT NOT SAVED: Publishing Checker ran the comparison but could not save its report"
+               + (f" ({why})" if why else "") + f". Nothing is certified without a saved report. Check the reports folder "
+               f"{reports} (it must be a folder only your account can change), then run the check again.")
     # Certified means: a FULL pass (not limited coverage), and every part on the chapter list was included.
     certified = coverage == "full" and not man["problems"]
     if coverage == "full" and man["problems"]:
@@ -516,7 +528,8 @@ def run_check(con, cfg, code: str) -> dict:
     log(con, "program", "ran Publishing Checker", code, after=result,
         note="Text comparison only. A PASS is not publication approval.")
     con.commit()
-    return {"result": result, "certified": certified, "coverage": coverage, "report": str(rpt), "stdout": proc.stdout[-4000:],
+    return {"result": result, "certified": certified, "coverage": coverage, "report": str(rpt) if saved else None,
+            "stdout": proc.stdout[-4000:],
             "stderr": proc.stderr[-2000:], **man}
 
 
