@@ -78,6 +78,16 @@ def sync_books(con, data) -> int:
 
 
 def seed(con, force: bool = False) -> int:
+    """Imports the Book Catalog (seed/books.json) the first time, and keeps the register in step with it.
+    The catalog is personal and is not part of the source repository: without it the register starts
+    empty (and stays as it is), and the catalog is imported whenever the file is put in place."""
+    if not SEED.exists():
+        if not meta_get(con, "seed_missing_noted"):
+            log(con, "program", "no starting catalog", "catalog",
+                note=f"{SEED} is not there, so no books were imported. Put the Book Catalog file there to import it.")
+            meta_set(con, "seed_missing_noted", now())
+            con.commit()
+        return 0
     data = json.loads(SEED.read_text(encoding="utf-8"))
     if meta_get(con, "seeded") and not force:
         sync_books(con, data)

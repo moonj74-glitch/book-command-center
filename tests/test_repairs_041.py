@@ -18,6 +18,9 @@ from bookcc.scan import scan                                              # noqa
 from tests.fixture import build, make_docx                                # noqa: E402
 from tests.test_bookcc import setup_env                                   # noqa: E402
 from tests.test_release_040 import Env, assign_card, coverage, pages, receipt   # noqa: E402
+from tests import require_private  # noqa: E402
+
+setUpModule = require_private  # built on the private fixtures (see tests/__init__.py)
 
 
 class OnAStandInPC(unittest.TestCase):

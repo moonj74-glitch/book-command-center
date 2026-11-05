@@ -169,7 +169,8 @@ def book_page(code, msg=None, err=None):
                f"<button>Save chapter list</button></form></div>")
     out.append("<h2>Publishing Checker</h2><div class='card'>"
                "<p class='small muted'>Builds the checker's manifest from the parts you have accepted, in chapter-list order. "
-               "A result is <b>certified</b> only when the text matches <i>and</i> every part on the chapter list was included. "
+               "A result is <b>certified</b> only when the text matches <i>and</i> every part on the chapter list was included "
+               "<i>and</i> the checker could check everything in the files (a PASS with limited coverage is not certified). "
                "Even then it is a text comparison, not publication approval.</p>"
                f"{form('manifest', 'Build manifest', code=code)} {form('check', 'Run Publishing Checker', light=True, code=code)}")
     chk, st = logic.latest_check(_con, code)
@@ -181,7 +182,11 @@ def book_page(code, msg=None, err=None):
             tag = f" <span class='warn'>· out of date ({e(st['why'])})</span>"
         cert = " <span class='ok'>· certified complete</span>" if c["certified"] else ""
         probs = json.loads(c["problems"] or "[]")
-        out.append(f"<div class='small'>{e(c['at'])}: <b>{e(c['result'])}</b>{cert}{tag}"
+        # three looks: a certified full pass, a pass that is not certified (limited coverage or incomplete
+        # inputs), and a real failure (differences or an incomplete check)
+        res = c["result"] or ""
+        cls = "ok" if c["certified"] else "bad" if res.startswith(("DIFFERENCES", "ERROR")) else "warn"
+        out.append(f"<div class='small'>{e(c['at'])}: <b class='{cls}'>{e(res)}</b>{cert}{tag}"
                    + (f"<br><span class='muted'>Incomplete because: {e('; '.join(probs))}</span>" if probs else "")
                    + f"<br><span class='muted'>{e(c['report_path'])}</span></div>")
     out.append("</div>")

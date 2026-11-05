@@ -18,7 +18,10 @@ from bookcc.scan import scan                  # noqa: E402
 from bookcc.seed import seed                  # noqa: E402
 from tests.fixture import build, make_docx    # noqa: E402
 
-BOOKS = json.loads((APP / "seed" / "books.json").read_text(encoding="utf-8"))["books"]
+from tests import PRIVATE_FIXTURES, require_private  # noqa: E402
+
+setUpModule = require_private
+BOOKS = json.loads((APP / "seed" / "books.json").read_text(encoding="utf-8"))["books"] if PRIVATE_FIXTURES else []
 CHECKER = os.environ.get("PUBLISHING_CHECKER_DIR", r"C:\Users\jason\Documents\Codex\Publishing Checker")
 
 

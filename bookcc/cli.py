@@ -31,7 +31,7 @@ from pathlib import Path
 from . import access, api, assign, handoff, logic
 from .db import connect, load_config
 from .scan import scan
-from .seed import seed
+from .seed import SEED, seed
 
 
 def _first_settings(app=None):
@@ -67,6 +67,11 @@ def main(argv=None) -> int:
     n = 0 if cmd == "api" and con.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone() else seed(con)
     if n:
         print(f"First run: imported {n} books from the Book Catalog (stages marked 'imported, unconfirmed').")
+    elif cmd != "api" and not SEED.exists() and not con.execute("SELECT 1 FROM books LIMIT 1").fetchone():
+        print(f"No Book Catalog found at {SEED}: the book register is empty. Put the catalog file there and start again to import it.")
+    withdrawn = logic.recheck_old_certifications(con, cfg)
+    if withdrawn and cmd != "api":
+        print(f"{withdrawn} earlier check(s) passed with LIMITED COVERAGE and are no longer shown as certified.")
     if cmd in ("start", "scan", "folders"):
         r = access.folder_check(con, cfg)
         print(f"Folder check (read-only): {r['found']} registered folders found, {len(r['not_found'])} not found, "

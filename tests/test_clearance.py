@@ -14,6 +14,9 @@ from bookcc import clearance, logic                # noqa: E402
 from bookcc.scan import scan                       # noqa: E402
 from tests.fixture import make_docx                # noqa: E402
 from tests.test_bookcc import setup_env            # noqa: E402
+from tests import require_private  # noqa: E402
+
+setUpModule = require_private  # built on the private fixtures (see tests/__init__.py)
 
 MS = "WS Mv1 - When Science Gets It Wrong.docx"
 FINDINGS = {

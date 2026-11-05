@@ -23,6 +23,9 @@ from bookcc import access, api, clearance, handoff, logic, web   # noqa: E402
 from bookcc.scan import scan                                      # noqa: E402
 from tests.fixture import build, make_docx                        # noqa: E402
 from tests.test_bookcc import BOOKS, setup_env                    # noqa: E402
+from tests import require_private  # noqa: E402
+
+setUpModule = require_private  # built on the private fixtures (see tests/__init__.py)
 
 PILOTS = {"HIM", "NSHAA", "TEM", "WSW"}
 

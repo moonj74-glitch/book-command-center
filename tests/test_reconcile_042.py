@@ -15,6 +15,9 @@ from bookcc import assign                                                  # noq
 from bookcc.scan import scan                                               # noqa: E402
 from tests.test_release_040 import assign_card, coverage, pages, receipt   # noqa: E402
 from tests.test_repairs_041 import OnAStandInPC                            # noqa: E402
+from tests import require_private  # noqa: E402
+
+setUpModule = require_private  # built on the private fixtures (see tests/__init__.py)
 
 
 class Reconciled(OnAStandInPC):

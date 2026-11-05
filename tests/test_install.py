@@ -19,6 +19,7 @@ from bookcc.db import connect, load_config            # noqa: E402
 from bookcc.scan import scan                          # noqa: E402
 from bookcc.seed import seed                          # noqa: E402
 from tests.fixture import build                       # noqa: E402
+from tests import require_private  # noqa: E402
 
 
 def sha(p):
@@ -32,6 +33,8 @@ def free_port():
 
 
 class Installer(unittest.TestCase):
+    setUpClass = classmethod(lambda cls: require_private())  # the pilot books' folders (see tests/__init__.py)
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.roots = build(self.tmp / "pc")
@@ -211,6 +214,8 @@ class Installer(unittest.TestCase):
 
 
 class OlderDatabase(unittest.TestCase):
+    setUpClass = classmethod(lambda cls: require_private())  # the pilot books' folders (see tests/__init__.py)
+
     """The PC's database was made by 0.3.1. Opening it with this version must bring it to exactly the layout a new
     database has, keep every record, and answer the AI interface."""
 
