@@ -169,7 +169,7 @@ def book_page(code, msg=None, err=None):
                f"<button>Save chapter list</button></form></div>")
     out.append("<h2>Publishing Checker</h2><div class='card'>"
                "<p class='small muted'>Builds the checker's manifest from the parts you have accepted, in chapter-list order. "
-               "A result is <b>certified</b> only when the text matches <i>and</i> every part on the chapter list was included. "
+               "A result is <b>certified</b> only for a full PASS (not PASS with limited coverage) <i>and</i> when every part on the chapter list was included. "
                "Even then it is a text comparison, not publication approval.</p>"
                f"{form('manifest', 'Build manifest', code=code)} {form('check', 'Run Publishing Checker', light=True, code=code)}")
     chk, st = logic.latest_check(_con, code)
@@ -179,7 +179,12 @@ def book_page(code, msg=None, err=None):
             tag = f" <span class='warn'>· out of date ({e(c['stale_reason'])})</span>"
         elif chk and c["id"] == chk["id"] and st["state"] == "stale":
             tag = f" <span class='warn'>· out of date ({e(st['why'])})</span>"
-        cert = " <span class='ok'>· certified complete</span>" if c["certified"] else ""
+        state = logic.check_kind(c)
+        cert = {"certified": " <span class='ok'>· certified complete (full PASS)</span>",
+                "limited": " <span class='warn'>· limited coverage: not certified</span>",
+                "incomplete": " <span class='warn'>· not certified: inputs incomplete</span>",
+                "differences": " <span class='warn'>· differences found</span>",
+                "error": " <span class='warn'>· check did not finish: not a pass</span>"}.get(state, "")
         probs = json.loads(c["problems"] or "[]")
         out.append(f"<div class='small'>{e(c['at'])}: <b>{e(c['result'])}</b>{cert}{tag}"
                    + (f"<br><span class='muted'>Incomplete because: {e('; '.join(probs))}</span>" if probs else "")

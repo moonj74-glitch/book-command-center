@@ -67,6 +67,14 @@ def main(argv=None) -> int:
     n = 0 if cmd == "api" and con.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone() else seed(con)
     if n:
         print(f"First run: imported {n} books from the Book Catalog (stages marked 'imported, unconfirmed').")
+    from .seed import SEED
+    if not SEED.is_file() and not con.execute("SELECT 1 FROM books LIMIT 1").fetchone():
+        print(f"No starting catalog was found at {SEED}, so the book list is empty. Put the catalog file there "
+              "and start again to import it (it is private and not part of the source code).")
+    fixed = logic.recheck_certifications(con)
+    if fixed:
+        print(f"Corrected {fixed} earlier Publishing Checker result(s): their reports say PASS (LIMITED COVERAGE) "
+              "or could not confirm a pass, so they are no longer shown as certified.")
     if cmd in ("start", "scan", "folders"):
         r = access.folder_check(con, cfg)
         print(f"Folder check (read-only): {r['found']} registered folders found, {len(r['not_found'])} not found, "

@@ -78,6 +78,11 @@ def sync_books(con, data) -> int:
 
 
 def seed(con, force: bool = False) -> int:
+    # The starting catalog is private and is not part of the source repository. Without it the app
+    # starts with an empty book list (it is not marked as seeded, so the catalog is still imported
+    # the first time the file is put in place).
+    if not SEED.is_file():
+        return 0
     data = json.loads(SEED.read_text(encoding="utf-8"))
     if meta_get(con, "seeded") and not force:
         sync_books(con, data)
