@@ -217,8 +217,13 @@ class Launchers(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "runs Windows' own cmd; on Jason's PC this runs")
     def test_the_finder_finds_this_pcs_python(self):
-        p = subprocess.run(["cmd", "/v:on", "/c", f'call "{APP / "bookcc" / "find_python.cmd"}" & echo FOUND=[!PYEXE!] [!PYARGS!]'],
-                           capture_output=True, text=True, timeout=120)
+        # as the launchers use it: a batch file calls the finder, then reads %PYEXE% on its next line. (A one-line
+        # cmd /c with !PYEXE! does not work: on a command line an unset !PYEXE! stays as written.)
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.cmd"
+            probe.write_bytes(('@echo off\r\ncall "' + str(APP / "bookcc" / "find_python.cmd") + '"\r\n'
+                               'echo FOUND=[%PYEXE%] [%PYARGS%]\r\n').encode("ascii"))
+            p = subprocess.run(["cmd", "/d", "/c", str(probe)], capture_output=True, text=True, timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         m = re.search(r"FOUND=\[(.*?)\] \[(.*?)\]", p.stdout)
         self.assertTrue(m and m.group(1), p.stdout)

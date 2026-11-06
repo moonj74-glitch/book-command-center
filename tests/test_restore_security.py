@@ -171,7 +171,7 @@ class RestoreSecurity(unittest.TestCase):
         con = db.connect(cfg)
         try:
             row = con.execute('SELECT * FROM accepted').fetchone()
-            self.assertEqual(Path(row['vault_path']), destination / 'data/vault/TEST/chapter.txt')
+            self.assertEqual(Path(row['vault_path']).resolve(), (destination / 'data/vault/TEST/chapter.txt').resolve())   # long or 8.3 spelling
             self.assertEqual(hashlib.sha256(Path(row['vault_path']).read_bytes()).hexdigest(), fingerprint)
         finally:
             con.close()
