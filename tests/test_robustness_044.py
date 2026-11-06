@@ -244,6 +244,7 @@ class DocsAndHelp(unittest.TestCase):
         if (APP / ".git").exists():
             self.assertIn(f"**Current code version: {v}**", (APP / "CLAUDE.md").read_text(encoding="utf-8"))
 
+    @needs_private
     def test_help_shows_the_guide_and_today_points_to_whats_new(self):
         from bookcc import __version__ as v
         env = Env()

@@ -369,11 +369,38 @@ def check_coverage(c) -> str:
     if inputs.get("coverage") in ("full", "limited", "none"):
         return {"none": "unknown"}.get(inputs["coverage"], inputs["coverage"])
     try:
-        text = Path(c["report_path"]).read_text(encoding="utf-8", errors="replace")
+        from .security import bounded_read, local_path
+        # (0.4.6) the path comes from the record (a restored backup could hold any path): a network or device path is
+        # never opened (on Windows, opening \\host\share can send the account's credentials), and the read is bounded
+        text = bounded_read(local_path(c["report_path"]), 5 * 1024 * 1024).decode("utf-8", errors="replace")
     except (OSError, TypeError, ValueError):
         return "unknown"
     _, cov = interpret_checker(c["exit_code"] if c["exit_code"] is not None else 99, text)
     return {"none": "unknown"}.get(cov, cov)
+
+
+def report_present(c) -> bool:
+    """Whether a stored check's report is still there (a local path only; a network path is never touched)."""
+    try:
+        from .security import filesystem_path, local_path
+        return filesystem_path(local_path(c["report_path"])).is_file()
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def check_summary(c) -> str:
+    """A stored Publishing Checker result as it should be read today. A check saved before 0.4.5 could be marked
+    certified (exit 0) although its report says PASS (LIMITED COVERAGE): it is shown as such, never as a plain PASS."""
+    cov = check_coverage(c)
+    if c["certified"] and cov == "limited":
+        return ("PASS (LIMITED COVERAGE) - NOT CERTIFIED (saved as certified by an earlier version; its report shows "
+                "that some content was not checked)")
+    if c["certified"] and cov != "full":
+        return (f"{c['result']} (saved by an earlier version; " + ("its report has no readable result line, so open it to confirm)"
+                if report_present(c) else "its report is no longer there, so run the check again to know)"))
+    if c["certified"]:
+        return f"{c['result']} - certified complete (full pass)"
+    return c["result"]
 
 
 def latest_check(con, code):
@@ -442,20 +469,33 @@ def build_manifest(con, cfg, code: str) -> dict:
     return {"path": str(path), "chapters": len(chapters), "problems": problems}
 
 
-def interpret_checker(returncode: int, report_text: str, stdout: str = "") -> tuple[str, str]:
+def interpret_checker(returncode: int, report_text: str, stdout: str = "", stderr: str = "") -> tuple[str, str]:
     """Read Publishing Checker's result. Its exit status is 0 for BOTH "PASS" and "PASS (LIMITED COVERAGE)", so the exit status alone
     can't say whether everything was checked. The documented contract is: exit 0 = a PASS of either kind, 1 = differences, 2 = error,
     and the report's last line is exactly one of RESULT: PASS / RESULT: PASS (LIMITED COVERAGE) / RESULT: DIFFERENCES / RESULT: ERROR.
     Returns (result text, coverage) where coverage is "full" (a plain PASS, nothing left unchecked), "limited", or "none".
-    Anything this does not recognize is NOT a pass: it fails closed."""
+    Anything this does not recognize is NOT a pass: it fails closed.
+    (0.4.6) Only the saved report's own last line can make a pass. What the checker printed may name a result that is not a
+    pass, but a PASS seen only there is not taken. And exit 1 is DIFFERENCES only when the checker says so: a Python program
+    that crashes also exits 1, and a crash must not be reported as "the manuscript differs"."""
+    def last_line(text):
+        lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
+        return lines[-1][len("RESULT:"):].strip() if lines and lines[-1].startswith("RESULT:") else None
     def last_result(text):
         for line in reversed([x.strip() for x in (text or "").splitlines() if x.strip()]):
             if line.startswith("RESULT:"):
                 return line[len("RESULT:"):].strip()
         return None
-    said = last_result(report_text) or last_result(stdout)
+    reported, printed = last_line(report_text), last_result(stdout)
+    said = reported or (printed if printed not in ("PASS",) else None)
+    why = next((ln.strip() for ln in reversed((stderr or "").splitlines()) if ln.strip()), "")
     if returncode == 1:
-        return ("DIFFERENCES" if said in (None, "DIFFERENCES") else f"ERROR - exit status 1 but the report says {said!r}", "none")
+        if said == "DIFFERENCES":
+            return ("DIFFERENCES", "none")
+        if said:
+            return (f"ERROR - exit status 1 but the report says {said!r}", "none")
+        return ("ERROR - CHECKER FAILED: Publishing Checker stopped without reporting differences (exit status 1"
+                + (f": {why[:200]}" if why else "") + "). Nothing was compared; run the check again.", "none")
     if returncode == 2:
         return ("ERROR - CHECK INCOMPLETE", "none")
     if returncode != 0:
@@ -464,6 +504,9 @@ def interpret_checker(returncode: int, report_text: str, stdout: str = "") -> tu
         return ("PASS", "full")
     if said == "PASS (LIMITED COVERAGE)":
         return ("PASS (LIMITED COVERAGE)", "limited")
+    if printed == "PASS" and not reported:
+        return ("ERROR - CHECK INCOMPLETE: the checker printed RESULT: PASS, but its saved report does not end with a result line, "
+                "so this is not treated as a pass", "none")
     return (f"ERROR - CHECK INCOMPLETE: exit status 0 but the report's result line was {said!r}, so this is not treated as a pass"
             if said else "ERROR - CHECK INCOMPLETE: exit status 0 but no RESULT line was found in the report, so this is not treated as a pass", "none")
 
@@ -493,13 +536,14 @@ def run_check(con, cfg, code: str) -> dict:
     while rpt.exists():
         rpt, k = reports / f"{base_name} ({k}).txt", k + 1
     proc = subprocess.run([sys.executable, "-m", "publishing_checker", man["path"], str(manuscript_path), "--save-report", str(rpt)],
-                          cwd=checker, capture_output=True, text=True, timeout=600)
+                          cwd=checker, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                          env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))   # Windows pipes are not UTF-8
     report_text = ""
     try:
         report_text = rpt.read_text(encoding="utf-8", errors="replace")
     except OSError:
         pass
-    raw, coverage = interpret_checker(proc.returncode, report_text, proc.stdout)
+    raw, coverage = interpret_checker(proc.returncode, report_text, proc.stdout, proc.stderr)
     saved = rpt.exists()
     if proc.returncode == 2 and not saved and "REPORT NOT SAVED" in (proc.stderr or ""):
         # The comparison ran but its report could not be written (exit 2, so never a pass). Say that, with the checker's
@@ -553,7 +597,7 @@ def export(con, cfg) -> dict:
         from .access import folders as _folders
         where = " / ".join(f"{'iCloud' if f['root_kind'] == 'icloud' else 'Dropbox'}: {f['rel']} ({f['state']})"
                            for f in _folders(con, b["code"])) or "no folder registered"
-        stage = b["stage"] + ("" if b["stage_source"].startswith("confirmed") else " (imported, unconfirmed)")
+        stage = b["stage"] + ("" if (b["stage_source"] or "").startswith("confirmed") else " (imported, unconfirmed)")
         scanned = "" if units else " (folders not scanned yet)"
         lines.append(f"| {b['code']} | {b['title']} | {stage} | {acc} of {len(units)}{scanned} | {fl} | {where} |")
         _book_page(con, b, units, [f for f in allflags if f["book"] == b["code"]], out / "books" / f"{b['code']}.md", head)
@@ -589,7 +633,7 @@ def _book_page(con, b, units, fl, path: Path, head: str):
     chk, st = latest_check(con, b["code"])
     if chk:
         stale = f" **OUT OF DATE: {st['why']}**" if st["state"] == "stale" else ""
-        L += [f"**Last Publishing Checker run:** {chk['result']} on {chk['at']} (text comparison only; not publication approval).{stale}", ""]
+        L += [f"**Last Publishing Checker run:** {check_summary(chk)} on {chk['at']} (text comparison only; not publication approval).{stale}", ""]
     warn = [f for f in fl if f["level"] == "warn"]
     if warn:
         L += ["## Open flags", ""] + [f"- {f['text']}" + (f" — {os.path.basename(f['paths'][0])}" if f["paths"] else "") for f in warn] + [""]
@@ -630,7 +674,8 @@ def backup(con, cfg, reason="manual") -> str:
 
 
 AUTO_BACKUP = re.compile(r"bookcc (\d{8}-\d{6}) before-scan\.db")      # exactly the name backup() gives them
-RESTORE_COPY = re.compile(r"bookcc (?:(\d{8}-\d{6}) before-restore|before restore (\d{8}-\d{6}))\.db")
+# (0.4.6) both restore paths add microseconds (-%f) to the time, so the copies were never matched and never pruned
+RESTORE_COPY = re.compile(r"bookcc (?:(\d{8}-\d{6}(?:-\d{6})?) before-restore|before restore (\d{8}-\d{6}(?:-\d{6})?))\.db")
 
 
 def backup_plan(cfg, keep_recent=20, keep_weeks=26, keep_restores=10) -> dict:

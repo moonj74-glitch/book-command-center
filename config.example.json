@@ -1,0 +1,24 @@
+{
+  "_about": "Settings for the Book Command Center. Edit with Notepad. Lines starting with _ are notes.",
+  "roots": {
+    "icloud": "C:\\Users\\jason\\iCloudDrive",
+    "moonbook": "C:\\Users\\jason\\Dropbox\\Moon Book",
+    "downloads": "C:\\Users\\jason\\Downloads"
+  },
+  "_scan_books": "Which books to scan. \"all\" scans every registered book (since 0.3). For a test, list codes instead, e.g. [\"HIM\", \"WS\"].",
+  "scan_books": "all",
+  "_scan_downloads": "Downloads is a fallback. Set to true only to look there for book files that are missing elsewhere.",
+  "scan_downloads": false,
+  "_hash_media": "false = audio/images/zips are recognized by size and date (fast). true = full fingerprints (slow).",
+  "hash_media": false,
+  "_export_dir": "Where the readable catalog (CATALOG.md + one page per book) is written. To share it with ChatGPT/Perplexity, change to e.g. C:\\Users\\jason\\Dropbox\\Moon Book\\00 Catalog and Project Control\\Live Catalog",
+  "export_dir": "data/export",
+  "publishing_checker_dir": "C:\\Users\\jason\\Documents\\Codex\\Publishing Checker",
+  "_handoff_dir": "Where handoff packets for cloud AIs are written (the folder is created on first use; its parent must exist). Dropbox, so ChatGPT and other cloud AIs can be given access.",
+  "handoff_dir": "C:\\Users\\jason\\Dropbox\\Moon Book\\00 Catalog and Project Control\\BCC Handoffs",
+  "_handoff_max_mb": "Largest total size of one packet's original files.",
+  "handoff_max_mb": 300,
+  "_folder_check_depth": "How many folder levels inside Dropbox Moon Book the folder check looks through (iCloud: top level only).",
+  "folder_check_depth": 3,
+  "port": 8765
+}

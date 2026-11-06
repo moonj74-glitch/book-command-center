@@ -1,0 +1,29 @@
+# Runs the whole test suite on every push to main and on every pull request: on Linux with the oldest and newest
+# Python the program supports, and on Windows, where the launchers' Python finder runs in the real command
+# interpreter and the long Windows path test runs. Only synthetic data is used; the private catalog is not here.
+name: tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, python: "3.8" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: windows-latest, python: "3.13" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test suite
+        run: python -m unittest discover -s tests -t . -v

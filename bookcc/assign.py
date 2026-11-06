@@ -263,7 +263,7 @@ def submit(con, data: dict, via="api", token_required=True) -> dict:
     a = con.execute("SELECT * FROM assignments WHERE id=?", (aid,)).fetchone()
     if not a:
         raise LookupError(f"No assignment A{aid}")
-    if token_required and data.get("token") != a["receipt_token"]:
+    if token_required and not secrets.compare_digest(str(data.get("token") or "").encode("utf-8"), str(a["receipt_token"] or "").encode("utf-8")):
         raise PermissionError("The receipt's token doesn't match its assignment. Use the token from the assignment card.")
     ai = _ai(data.get("ai"))
     if ai.casefold() != (a["ai"] or "").casefold():

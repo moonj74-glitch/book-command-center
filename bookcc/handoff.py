@@ -466,7 +466,7 @@ def write_catalog(con, cfg):
     L = ["# BCC catalog for cloud AIs", "", f"_Generated {data['generated_at']}. {data['rule']}_", "",
          "| Code | Book | Stage | Folders | Access | Current packets |", "|---|---|---|---|---|---|"]
     for x in books:
-        stage = x["stage"] + ("" if x["stage_source"].startswith("confirmed") else " (unconfirmed)")
+        stage = x["stage"] + ("" if (x["stage_source"] or "").startswith("confirmed") else " (unconfirmed)")
         L.append(f"| {x['code']} | {x['title']} | {stage} | {x['folders']} | {x['access']} | {', '.join(x['current_packets']) or '—'} |")
     (root / "BCC CATALOG.md").write_text("\n".join(L) + "\n", encoding="utf-8")
 

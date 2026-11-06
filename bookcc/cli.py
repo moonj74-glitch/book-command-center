@@ -29,7 +29,7 @@ import sys
 from pathlib import Path
 
 from . import access, api, assign, handoff, logic
-from .db import connect, load_config
+from .db import connect, load_config, meta_get
 from .scan import scan
 from .seed import seed
 
@@ -52,9 +52,18 @@ def _hold_running_lock(cfg, cmd):
     its dashboard opens, or busy: a second start opens it (or says it is on its way) instead of scanning beside it."""
     from .db import running_lock
     f = running_lock(cfg["_data"])
+    what = Path(cfg["_data"]) / "running.cmd"            # which command holds the lock, for a start that finds it held
     if f is not None:
         _RUNNING.append(f)
+        try:
+            what.write_text(cmd, encoding="ascii")
+        except OSError:
+            pass
         return None
+    try:
+        holder = what.read_text(encoding="ascii").strip()
+    except OSError:
+        holder = ""
     port = int(cfg.get("port", 8765))
     url = f"http://127.0.0.1:{port}/"
     if cmd == "scan":
@@ -74,6 +83,10 @@ def _hold_running_lock(cfg, cmd):
             import webbrowser
             from .web import issue_login_key
             webbrowser.open(url + "#" + issue_login_key(cfg))   # signs this browser in, once
+    elif holder == "scan":
+        print("A folder scan (Scan Folders Only) is running in another window, so the dashboard can't start yet.")
+        print("When the scan has finished, start Book Command Center again.")
+        return 1
     else:
         print("Book Command Center is already starting in another window: it scans first, then opens the dashboard "
               "by itself. You can close this window.")
@@ -98,7 +111,8 @@ def _already_running(cfg):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         req = urllib.request.Request(url + "api", headers={"Host": f"127.0.0.1:{port}"})
         try:
-            program = json.loads(opener.open(req, timeout=8).read().decode("utf-8")).get("program", "")
+            index = json.loads(opener.open(req, timeout=8).read().decode("utf-8"))
+            program, other = index.get("program", ""), index.get("install")
         except urllib.error.URLError as ex:                      # a timeout while connecting comes wrapped
             raise ex.reason if isinstance(ex.reason, (socket.timeout, TimeoutError)) else ex
     except (socket.timeout, TimeoutError):                       # something there, but it didn't answer in time
@@ -108,10 +122,17 @@ def _already_running(cfg):
         print('If it is not, another program may be using the port: close it, or set "port" in config.json.')
         return 1
     except Exception:                                            # noqa: BLE001 - anything else on the port
-        program = ""
+        program, other = "", None
     if not program.startswith("Book Command Center"):
         print(f"Another program is using port {port}, so the dashboard can't start there.")
         print('Close that program, or give Book Command Center another port: set "port" in config.json (for example 8766).')
+        return 1
+    from .db import install_id
+    if other and other != install_id(cfg["_data"]):
+        # This install holds its own lock, so the one answering is another copy (another program folder) on the same port.
+        print(f"Another copy of Book Command Center ({program}, from a different program folder) is using port {port}.")
+        print("Close that copy's black window first, or give one of them another port: set \"port\" in its config.json "
+              "(for example 8766).")
         return 1
     print(f"{program} is already running at {url}")
     print("Opening it in your browser. Its own window is open somewhere; you can close this one.")
@@ -156,6 +177,8 @@ def main(argv=None) -> int:
     from . import seed as _seed
     if _seed.seed_missing():
         print("Note: " + _seed.SEED_MISSING_NOTE.format(path=_seed.seed_path()))
+    elif meta_get(con, "seed_problem"):
+        print("Note: " + meta_get(con, "seed_problem") + " The program started with your record unchanged.")
     if cmd in ("start", "scan", "folders"):
         r = access.folder_check(con, cfg)
         print(f"Folder check (read-only): {r['found']} registered folders found, {len(r['not_found'])} not found, "

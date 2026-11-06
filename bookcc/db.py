@@ -268,6 +268,13 @@ def ensure_fts(con) -> None:
 RUNNING_LOCK = "running.lock"
 
 
+def install_id(data_dir) -> str:
+    """A short fingerprint of this install's data folder (not the path itself), so a start can tell whether the
+    Book Command Center answering its port is this same install or another copy using the same port."""
+    import hashlib
+    return hashlib.sha256(os.path.normcase(os.path.abspath(str(data_dir))).encode("utf-8")).hexdigest()[:16]
+
+
 def running_lock(data_dir):
     """While Book Command Center runs (scanning or serving), it holds a lock on data\\running.lock, so a second start,
     a second scan or the installer can tell, even before the dashboard answers or while it is busy. Returns the open

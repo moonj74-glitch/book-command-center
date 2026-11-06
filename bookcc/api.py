@@ -12,7 +12,7 @@ import os
 import urllib.parse
 
 from . import __version__, access, assign, clearance, handoff, logic, reading, resume
-from .db import meta_get
+from .db import install_id, meta_get
 from .scan import read_text
 
 ENDPOINTS = {
@@ -55,7 +55,8 @@ def _ts(t):
 def index(con):
     return {"program": f"Book Command Center {__version__}", "endpoints": ENDPOINTS, "rules": RULES,
             "rules_version": assign.RULES_VERSION, "revision": resume.revision(con),
-            "last_scan": meta_get(con, "last_scan"), "last_folder_check": (access.last_folder_check(con) or {}).get("at")}
+            "last_scan": meta_get(con, "last_scan"), "last_folder_check": (access.last_folder_check(con) or {}).get("at"),
+            "install": _install_of(con)}
 
 
 def books(con):
@@ -225,6 +226,16 @@ def work(con, code=None):
 
 
 CFG = None          # the settings, when known (the dashboard and the command line set this)
+
+
+def _install_of(con):
+    """Which install is answering: a fingerprint of the folder of the database this connection serves (not a setting,
+    so it can't describe another install). None for a database in memory."""
+    try:
+        path = next((r[2] for r in con.execute("PRAGMA database_list") if r[1] == "main"), "")
+    except Exception:                                            # noqa: BLE001
+        path = ""
+    return install_id(os.path.dirname(path)) if path else None
 
 
 def handle(con, request):

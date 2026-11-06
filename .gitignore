@@ -1,2 +1,8 @@
 __pycache__/
 *.pyc
+# Never in the repository: the record, the settings, and the private catalog and file listings
+data/
+config.json
+seed/books.json
+seed/listings.json
+tests/pilot-listings/

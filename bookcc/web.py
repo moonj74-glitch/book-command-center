@@ -12,7 +12,6 @@ import traceback
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from http.cookies import SimpleCookie
 
 from . import access, api, assign, clearance, handoff, logic, seed
 from .db import STAGES, meta_get
@@ -117,7 +116,7 @@ def page(title, body, msg=None, err=None, active=None):
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{e(title)} · Book Command Center</title><link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <script src="/static/theme.js?v={__version__}"></script><link rel="stylesheet" href="/static/app.css?v={__version__}">
-<script src="/static/app.js?v={__version__}" defer></script></head><body>
+<script src="/static/app.js?v={__version__}" defer></script><script src="/static/login.js?v={__version__}" defer></script></head><body>
 <a class="skip" href="#content">Skip to the page</a>
 <aside class="side"><a class="brand" href="/"><span class="brand-mark">BCC</span><span class="brand-name">Book Command Center<small>version {e(__version__)} · this PC only</small></span></a>
 <nav aria-label="Main">{"".join(nav)}</nav>
@@ -179,6 +178,9 @@ def home(msg=None, err=None):
            "The program points things out; it never decides for you.</p>"]
     if not _con.execute("SELECT 1 FROM books LIMIT 1").fetchone() and seed.seed_missing():
         out.append("<div class='note warn'><b>No books yet.</b> " + e(seed.SEED_MISSING_NOTE.format(path=seed.seed_path())) + "</div>")
+    elif meta_get(_con, "seed_problem"):
+        out.append("<div class='note warn'><b>The catalog file was not read.</b> " + e(meta_get(_con, "seed_problem"))
+                   + " Nothing in your record was changed. Fix the file and start the program again.</div>")
     tiles = [(len(waiting), "Results to accept or decline", "/work#waiting", "validated by BCC's check; only you accept"),
              (len(failed), "Receipts that failed the check", "/work#failed", "the AI has to fix and resend them", "alert"),
              (len(stale), "Results now out of date", "/work#stale", "an input changed after the work was done"),
@@ -213,6 +215,22 @@ def home(msg=None, err=None):
                + "</ul><a class='small' href='/log'>All history →</a></div></div></div>")
     out.append(_library(allflags))
     return page("Today", "".join(out), msg, err, active="today")
+
+
+def _check_chip(code):
+    """The book's latest Publishing Checker result, as a card badge: only a full pass on the whole chapter list is
+    "certified"; a limited-coverage pass, a failed check and an out-of-date one each say so."""
+    chk, st = logic.latest_check(_con, code)
+    if not chk:
+        return []
+    cov = logic.check_coverage(chk)
+    if st["state"] == "stale":
+        return ["<span class='badge warn' title='An input changed after the check: run it again'>check out of date</span>"]
+    if chk["certified"] and cov == "full":
+        return ["<span class='badge ok' title='Full pass on every part of the chapter list (text comparison only)'>certified</span>"]
+    if cov == "limited":
+        return ["<span class='badge warn' title='The checked text matches, but some content was not checked'>limited check</span>"]
+    return [f"<span class='badge bad' title='{e(chk['result'])}'>check not passed</span>"]
 
 
 def _library(allflags):
@@ -252,6 +270,7 @@ def _library(allflags):
                 chips.append("<span class='badge info'>on hold</span>")
             if b["code"] in nexts:
                 chips.append(f"<span class='badge ok'>next: {e((nexts[b['code']]['assigned_to'] or 'set'))}</span>")
+            chips += _check_chip(b["code"])
             bar = ""
             if units:
                 pct = round(100 * acc / len(units))
@@ -381,7 +400,8 @@ def book_page(code, msg=None, err=None):
             cert, cls = " <span class='ok'>· certified complete (full pass)</span>", "ok"
         elif c["certified"]:
             cert, cls = (" <span class='warn'>· marked certified before coverage was recorded; the report shows "
-                         + ("limited coverage, so this is NOT a full pass" if cov == "limited" else "no readable result line, so open the report to confirm") + "</span>"), "warn"
+                         + ("limited coverage, so this is NOT a full pass" if cov == "limited" else "no readable result line, so open the report to confirm"
+                            if logic.report_present(c) else "nothing: the report is no longer there, so run the check again") + "</span>"), "warn"
         elif cov == "limited":
             cert, cls = " <span class='warn'>· limited coverage: NOT certified</span>", "warn"
         else:
@@ -1297,13 +1317,14 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(10)
 
     def _session_ok(self):
-        cookie = SimpleCookie()
-        try:
-            cookie.load(self.headers.get('Cookie', ''))
-            value = cookie.get('bcc_session')
-            return bool(value and secrets.compare_digest(value.value, SESSION))
-        except (ValueError, TypeError):
-            return False
+        """Whether the browser holds this dashboard's session cookie. The Cookie header is split by hand: browsers send
+        every cookie set for 127.0.0.1, whatever the port, and Python's cookie parser stops at the first one it cannot
+        read (another local program's "theme=dark mode" or JSON value), which would hide ours and lock Jason out."""
+        for part in ";".join(self.headers.get_all("Cookie", []) or []).split(";"):
+            name, sep, value = part.strip().partition("=")
+            if sep and name == "bcc_session" and _same(value.strip().strip('"'), SESSION):
+                return True
+        return False
 
     def _body(self, limit):
         lengths = self.headers.get_all('Content-Length', [])
@@ -1369,6 +1390,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(name))
+            self.send_header("Cache-Control", "no-store")           # an original manuscript is never kept by the browser
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
