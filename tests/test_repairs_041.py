@@ -101,7 +101,7 @@ class Repairs(OnAStandInPC):
 
     def test_a_review_with_nothing_on_record_is_blocked_and_cannot_validate(self):
         a = assign.create(self.con, "CLAIR", "review", "Claude", "Review the whole book.")
-        card = self.env.jget(f"/api/assignment/{a['id']}")[1]
+        card = assign.card(self.con, a['id'])  # operator-provided private card
         res = self.env.jget("/api/resume/CLAIR?task=review&ai=Claude")[1]
         self.assertEqual((res["inputs_state"], res["next_eligible_action"]["action"]), ("blocked", "ask_jason"))
         st, r = self.env.post_json("/api/receipts", receipt(card, [], complete=True))
@@ -264,6 +264,13 @@ class Restore(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+
+
+def setUpModule():
+    """Skipped, with a reason, on a clean checkout: these tests were written against the author's private catalog files."""
+    from tests._private import HAVE_PILOT, HAVE_SEED, REASON
+    if not (HAVE_SEED and HAVE_PILOT):
+        raise unittest.SkipTest(REASON)
 
 if __name__ == "__main__":
     unittest.main()

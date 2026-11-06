@@ -84,6 +84,7 @@ class Repairs032(unittest.TestCase):
             before = self.con.execute("SELECT stage FROM books WHERE code='MOC'").fetchone()[0]
             body = urllib.parse.urlencode({"token": web.TOKEN, "action": "stage", "code": "MOC", "stage": "Archived"}).encode()
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            opener.addheaders = [('Cookie', 'bcc_session=' + web.SESSION)]
             r = opener.open(urllib.request.Request(f"http://127.0.0.1:{port}/act", data=body,
                                                    headers={"Host": f"127.0.0.1:{port}", "Referer": "/book/MOC"}))
             self.assertIn("went+wrong", r.geturl())                                 # the error is shown
@@ -274,6 +275,13 @@ class LongPaths(unittest.TestCase):
         self.assertEqual(long_path(r"\\server\share" + "\\x" * 150, nt=True), r"\\server\share" + "\\x" * 150)
         self.assertEqual(long_path(long_, nt=False), long_)                         # nothing changes off Windows
 
+
+
+def setUpModule():
+    """Skipped, with a reason, on a clean checkout: these tests were written against the author's private catalog files."""
+    from tests._private import HAVE_PILOT, HAVE_SEED, REASON
+    if not (HAVE_SEED and HAVE_PILOT):
+        raise unittest.SkipTest(REASON)
 
 if __name__ == "__main__":
     unittest.main()

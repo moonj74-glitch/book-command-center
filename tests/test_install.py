@@ -19,6 +19,7 @@ from bookcc.db import connect, load_config            # noqa: E402
 from bookcc.scan import scan                          # noqa: E402
 from bookcc.seed import seed                          # noqa: E402
 from tests.fixture import build                       # noqa: E402
+from bookcc.security import is_within                 # noqa: E402
 
 
 def sha(p):
@@ -104,6 +105,13 @@ class Installer(unittest.TestCase):
         self.assertEqual(install.version_of(copy), "0.3.2")
         self.assertEqual(sha(copy / "config.json"), cfg_before)
         self.assertEqual(self.record(copy)["accepted"], rec_before["accepted"])
+        con = sqlite3.connect(copy / 'data' / 'bookcc.db')
+        try:
+            for path, fingerprint in con.execute('SELECT vault_path,sha256 FROM accepted'):
+                self.assertTrue(is_within(Path(path), copy / 'data' / 'vault'))
+                self.assertEqual(sha(path), fingerprint)
+        finally:
+            con.close()
         self.assertTrue((copy / "tests" / "test_from_022.py").is_file())             # the old code is in the backup
 
     def test_a_manual_restore_puts_back_exactly_the_earlier_program(self):
@@ -114,6 +122,7 @@ class Installer(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertTrue((t / "tests" / "test_repairs_041.py").is_file())
         self.assertTrue((t / "tests" / "Jason's notes.txt").is_file())          # an update takes out only old .py files
+        (t / "docs").mkdir(exist_ok=True)                                      # a code checkout has no docs folder
         (t / "docs" / "added after the update.md").write_text("mine too", encoding="utf-8")
         z = next((t / "data" / "backups").glob("pre-update 0.3.2 to *.zip"))
         p = subprocess.run([sys.executable, "-B", "-m", "bookcc.install", "--restore", str(z), str(t)], cwd=str(APP),
@@ -256,6 +265,13 @@ class OlderDatabase(unittest.TestCase):
                 self.assertEqual(api.handle(con, request)[0], 200, request)
             con.close()
 
+
+
+def setUpModule():
+    """Skipped, with a reason, on a clean checkout: these tests were written against the author's private catalog files."""
+    from tests._private import HAVE_PILOT, HAVE_SEED, REASON
+    if not (HAVE_SEED and HAVE_PILOT):
+        raise unittest.SkipTest(REASON)
 
 if __name__ == "__main__":
     unittest.main()

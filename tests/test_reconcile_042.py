@@ -66,10 +66,17 @@ class Reconciled(OnAStandInPC):
         draft = assign.create(self.con, "CLAIR", "drafting", "Claude", "Draft chapter 1.")
         review = assign.create(self.con, "CLAIR", "review", "Claude", "Review the book.")
         for a, want in ((draft, "validated"), (review, "failed")):
-            card = self.env.jget(f"/api/assignment/{a['id']}")[1]
+            card = assign.card(self.con, a['id'])  # operator-provided private card
             st, r = self.env.post_json("/api/receipts", receipt(card, [], complete=True))
             self.assertEqual(r["state"], want, r["validation"]["problems"])
 
+
+
+def setUpModule():
+    """Skipped, with a reason, on a clean checkout: these tests were written against the author's private catalog files."""
+    from tests._private import HAVE_PILOT, HAVE_SEED, REASON
+    if not (HAVE_SEED and HAVE_PILOT):
+        raise unittest.SkipTest(REASON)
 
 if __name__ == "__main__":
     unittest.main()

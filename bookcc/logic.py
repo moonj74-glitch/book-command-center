@@ -359,12 +359,57 @@ def check_state(con, chk) -> dict:
     return {"state": "current"}
 
 
+def check_coverage(c) -> str:
+    """"full", "limited" or "unknown" for a stored Publishing Checker run. New runs record it; for runs stored before it was
+    recorded (when "certified" was decided from the exit status alone) the saved report's last RESULT line is read instead."""
+    try:
+        inputs = json.loads(c["inputs"] or "{}")
+    except (TypeError, ValueError):
+        inputs = {}
+    if inputs.get("coverage") in ("full", "limited", "none"):
+        return {"none": "unknown"}.get(inputs["coverage"], inputs["coverage"])
+    try:
+        from .security import bounded_read, local_path
+        # (0.4.6) the path comes from the record (a restored backup could hold any path): a network or device path is
+        # never opened (on Windows, opening \\host\share can send the account's credentials), and the read is bounded
+        text = bounded_read(local_path(c["report_path"]), 5 * 1024 * 1024).decode("utf-8", errors="replace")
+    except (OSError, TypeError, ValueError):
+        return "unknown"
+    _, cov = interpret_checker(c["exit_code"] if c["exit_code"] is not None else 99, text)
+    return {"none": "unknown"}.get(cov, cov)
+
+
+def report_present(c) -> bool:
+    """Whether a stored check's report is still there (a local path only; a network path is never touched)."""
+    try:
+        from .security import filesystem_path, local_path
+        return filesystem_path(local_path(c["report_path"])).is_file()
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def check_summary(c) -> str:
+    """A stored Publishing Checker result as it should be read today. A check saved before 0.4.5 could be marked
+    certified (exit 0) although its report says PASS (LIMITED COVERAGE): it is shown as such, never as a plain PASS."""
+    cov = check_coverage(c)
+    if c["certified"] and cov == "limited":
+        return ("PASS (LIMITED COVERAGE) - NOT CERTIFIED (saved as certified by an earlier version; its report shows "
+                "that some content was not checked)")
+    if c["certified"] and cov != "full":
+        return (f"{c['result']} (saved by an earlier version; " + ("its report has no readable result line, so open it to confirm)"
+                if report_present(c) else "its report is no longer there, so run the check again to know)"))
+    if c["certified"]:
+        return f"{c['result']} - certified complete (full pass)"
+    return c["result"]
+
+
 def latest_check(con, code):
     chk = con.execute("SELECT * FROM checks WHERE code=? ORDER BY id DESC LIMIT 1", (code,)).fetchone()
     return chk, check_state(con, chk)
 
 
 def build_manifest(con, cfg, code: str) -> dict:
+    from .security import accepted_bytes, contained, vault_path
     book = con.execute("SELECT * FROM books WHERE code=?", (code,)).fetchone()
     acc = {r["unit"]: r for r in con.execute("SELECT * FROM accepted WHERE code=? AND superseded_at IS NULL", (code,))}
     expected = expected_parts(con, code)
@@ -381,12 +426,18 @@ def build_manifest(con, cfg, code: str) -> dict:
         order = sorted([u for u in acc if u not in ("M", "COVER", "OUTLINE")], key=unit_key)
         problems.append("No chapter list is set for this book, so the program cannot know that every part is included. "
                         "Set the chapter list on the book page.")
-    base = Path(cfg["_data"]) / "vault" / code
+    base = contained(Path(cfg["_data"]) / "vault", Path(cfg["_data"]) / "vault" / code)
     for u in order:
         a = acc.get(u)
         if not a:
             continue
-        ext = Path(a["vault_path"]).suffix.lower()
+        try:
+            source_path = vault_path(con, a, cfg)
+            accepted_bytes(con, a, cfg)
+        except (ValueError, OSError) as exc:
+            problems.append(f"{unit_label(u)}: accepted file could not be verified: {exc}")
+            continue
+        ext = source_path.suffix.lower()
         if ext not in (".docx", ".txt"):
             problems.append(f"{unit_label(u)}: accepted file is {ext}; the Publishing Checker reads only .docx and .txt")
             continue
@@ -397,7 +448,7 @@ def build_manifest(con, cfg, code: str) -> dict:
         if not heading:
             problems.append(f"{unit_label(u)}: accepted file has no first line to use as the heading")
             continue
-        chapters.append({"heading": heading, "source": os.path.relpath(a["vault_path"], base).replace("\\", "/"),
+        chapters.append({"heading": heading, "source": os.path.relpath(source_path, base).replace("\\", "/"),
                          "protected": False})
     heads = [c["heading"] for c in chapters]
     dups = {h for h in heads if heads.count(h) > 1}
@@ -418,30 +469,100 @@ def build_manifest(con, cfg, code: str) -> dict:
     return {"path": str(path), "chapters": len(chapters), "problems": problems}
 
 
+def interpret_checker(returncode: int, report_text: str, stdout: str = "", stderr: str = "") -> tuple[str, str]:
+    """Read Publishing Checker's result. Its exit status is 0 for BOTH "PASS" and "PASS (LIMITED COVERAGE)", so the exit status alone
+    can't say whether everything was checked. The documented contract is: exit 0 = a PASS of either kind, 1 = differences, 2 = error,
+    and the report's last line is exactly one of RESULT: PASS / RESULT: PASS (LIMITED COVERAGE) / RESULT: DIFFERENCES / RESULT: ERROR.
+    Returns (result text, coverage) where coverage is "full" (a plain PASS, nothing left unchecked), "limited", or "none".
+    Anything this does not recognize is NOT a pass: it fails closed.
+    (0.4.6) Only the saved report's own last line can make a pass. What the checker printed may name a result that is not a
+    pass, but a PASS seen only there is not taken. And exit 1 is DIFFERENCES only when the checker says so: a Python program
+    that crashes also exits 1, and a crash must not be reported as "the manuscript differs"."""
+    def last_line(text):
+        lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
+        return lines[-1][len("RESULT:"):].strip() if lines and lines[-1].startswith("RESULT:") else None
+    def last_result(text):
+        for line in reversed([x.strip() for x in (text or "").splitlines() if x.strip()]):
+            if line.startswith("RESULT:"):
+                return line[len("RESULT:"):].strip()
+        return None
+    reported, printed = last_line(report_text), last_result(stdout)
+    said = reported or (printed if printed not in ("PASS",) else None)
+    why = next((ln.strip() for ln in reversed((stderr or "").splitlines()) if ln.strip()), "")
+    if returncode == 1:
+        if said == "DIFFERENCES":
+            return ("DIFFERENCES", "none")
+        if said:
+            return (f"ERROR - exit status 1 but the report says {said!r}", "none")
+        return ("ERROR - CHECKER FAILED: Publishing Checker stopped without reporting differences (exit status 1"
+                + (f": {why[:200]}" if why else "") + "). Nothing was compared; run the check again.", "none")
+    if returncode == 2:
+        return ("ERROR - CHECK INCOMPLETE", "none")
+    if returncode != 0:
+        return (f"ERROR (exit {returncode})", "none")
+    if said == "PASS":
+        return ("PASS", "full")
+    if said == "PASS (LIMITED COVERAGE)":
+        return ("PASS (LIMITED COVERAGE)", "limited")
+    if printed == "PASS" and not reported:
+        return ("ERROR - CHECK INCOMPLETE: the checker printed RESULT: PASS, but its saved report does not end with a result line, "
+                "so this is not treated as a pass", "none")
+    return (f"ERROR - CHECK INCOMPLETE: exit status 0 but the report's result line was {said!r}, so this is not treated as a pass"
+            if said else "ERROR - CHECK INCOMPLETE: exit status 0 but no RESULT line was found in the report, so this is not treated as a pass", "none")
+
+
 def run_check(con, cfg, code: str) -> dict:
     man = build_manifest(con, cfg, code)
     m = con.execute("SELECT * FROM accepted WHERE code=? AND unit='M' AND superseded_at IS NULL", (code,)).fetchone()
     if not m:
         return {"result": "NOT RUN", "message": "Accept the full manuscript (unit M) first; the check compares it with the accepted chapters.", **man}
+    from .security import accepted_bytes, vault_path
+    try:
+        manuscript_path = vault_path(con, m, cfg)
+        accepted_bytes(con, m, cfg)
+    except (ValueError, OSError) as exc:
+        return {"result": "NOT RUN", "message": f"The accepted manuscript could not be verified: {exc}", **man}
     checker = cfg.get("publishing_checker_dir")
     if not checker or not os.path.isdir(os.path.join(checker, "publishing_checker")):
         return {"result": "NOT RUN", "message": f"Publishing Checker not found at {checker}", **man}
     reports = Path(cfg["_data"]) / "reports"
     reports.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        # Publishing Checker saves a report only into a folder no other account can change (its reports quote the
+        # manuscript). A folder created under a group-writable umask would make every check fail to save.
+        os.chmod(reports, 0o700)
     base_name = f"{code} checker {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')}"
     rpt, k = reports / f"{base_name}.txt", 2
     while rpt.exists():
         rpt, k = reports / f"{base_name} ({k}).txt", k + 1
-    proc = subprocess.run([sys.executable, "-m", "publishing_checker", man["path"], m["vault_path"], "--save-report", str(rpt)],
-                          cwd=checker, capture_output=True, text=True, timeout=600)
-    raw = {0: "PASS", 1: "DIFFERENCES", 2: "ERROR - CHECK INCOMPLETE"}.get(proc.returncode, f"ERROR (exit {proc.returncode})")
-    certified = proc.returncode == 0 and not man["problems"]
-    if proc.returncode == 0 and man["problems"]:
+    proc = subprocess.run([sys.executable, "-m", "publishing_checker", man["path"], str(manuscript_path), "--save-report", str(rpt)],
+                          cwd=checker, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                          env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))   # Windows pipes are not UTF-8
+    report_text = ""
+    try:
+        report_text = rpt.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    raw, coverage = interpret_checker(proc.returncode, report_text, proc.stdout, proc.stderr)
+    saved = rpt.exists()
+    if proc.returncode == 2 and not saved and "REPORT NOT SAVED" in (proc.stderr or ""):
+        # The comparison ran but its report could not be written (exit 2, so never a pass). Say that, with the checker's
+        # own reason, instead of "check incomplete" and a link to a report that does not exist.
+        why = next((ln.split("REPORT NOT SAVED:", 1)[1].strip() for ln in proc.stderr.splitlines() if "REPORT NOT SAVED:" in ln), "")
+        raw = ("ERROR - REPORT NOT SAVED: Publishing Checker ran the comparison but could not save its report"
+               + (f" ({why})" if why else "") + f". Nothing is certified without a saved report. Check the reports folder "
+               f"{reports} (it must be a folder only your account can change), then run the check again.")
+    # Certified means: a FULL pass (not limited coverage), and every part on the chapter list was included.
+    certified = coverage == "full" and not man["problems"]
+    if coverage == "full" and man["problems"]:
         result = "NOT CERTIFIED: text matches the parts checked, but the inputs are incomplete"
+    elif coverage == "limited":
+        result = ("PASS (LIMITED COVERAGE) - NOT CERTIFIED: the supported text matches, but some content in the files was not checked"
+                  + ("; the inputs are also incomplete" if man["problems"] else "") + ". See the report.")
     else:
         result = raw
     inputs = {"manifest": man["path"], "manuscript": m["vault_path"], "manuscript_sha256": m["sha256"],
-              "checker_result": raw, "expected_parts": expected_parts(con, code),
+              "checker_result": raw, "coverage": coverage, "expected_parts": expected_parts(con, code),
               "parts": [dict(unit=a["unit"], sha256=a["sha256"]) for a in con.execute(
                   "SELECT unit, sha256 FROM accepted WHERE code=? AND superseded_at IS NULL", (code,))]}
     mark_checks_stale(con, code, "a newer check was run")
@@ -451,7 +572,8 @@ def run_check(con, cfg, code: str) -> dict:
     log(con, "program", "ran Publishing Checker", code, after=result,
         note="Text comparison only. A PASS is not publication approval.")
     con.commit()
-    return {"result": result, "certified": certified, "report": str(rpt), "stdout": proc.stdout[-4000:],
+    return {"result": result, "certified": certified, "coverage": coverage, "report": str(rpt) if saved else None,
+            "stdout": proc.stdout[-4000:],
             "stderr": proc.stderr[-2000:], **man}
 
 
@@ -475,7 +597,7 @@ def export(con, cfg) -> dict:
         from .access import folders as _folders
         where = " / ".join(f"{'iCloud' if f['root_kind'] == 'icloud' else 'Dropbox'}: {f['rel']} ({f['state']})"
                            for f in _folders(con, b["code"])) or "no folder registered"
-        stage = b["stage"] + ("" if b["stage_source"].startswith("confirmed") else " (imported, unconfirmed)")
+        stage = b["stage"] + ("" if (b["stage_source"] or "").startswith("confirmed") else " (imported, unconfirmed)")
         scanned = "" if units else " (folders not scanned yet)"
         lines.append(f"| {b['code']} | {b['title']} | {stage} | {acc} of {len(units)}{scanned} | {fl} | {where} |")
         _book_page(con, b, units, [f for f in allflags if f["book"] == b["code"]], out / "books" / f"{b['code']}.md", head)
@@ -511,7 +633,7 @@ def _book_page(con, b, units, fl, path: Path, head: str):
     chk, st = latest_check(con, b["code"])
     if chk:
         stale = f" **OUT OF DATE: {st['why']}**" if st["state"] == "stale" else ""
-        L += [f"**Last Publishing Checker run:** {chk['result']} on {chk['at']} (text comparison only; not publication approval).{stale}", ""]
+        L += [f"**Last Publishing Checker run:** {check_summary(chk)} on {chk['at']} (text comparison only; not publication approval).{stale}", ""]
     warn = [f for f in fl if f["level"] == "warn"]
     if warn:
         L += ["## Open flags", ""] + [f"- {f['text']}" + (f" — {os.path.basename(f['paths'][0])}" if f["paths"] else "") for f in warn] + [""]
@@ -546,10 +668,51 @@ def backup(con, cfg, reason="manual") -> str:
     except sqlite3.Error:
         pass                                    # a full copy is still a good backup
     b.close()
-    keep = sorted(d.glob("bookcc *.db"))
-    for old in keep[:-40]:
+    for old in backup_plan(cfg)["remove"]:
         old.unlink(missing_ok=True)
     return str(dest)
+
+
+AUTO_BACKUP = re.compile(r"bookcc (\d{8}-\d{6}) before-scan\.db")      # exactly the name backup() gives them
+# (0.4.6) both restore paths add microseconds (-%f) to the time, so the copies were never matched and never pruned
+RESTORE_COPY = re.compile(r"bookcc (?:(\d{8}-\d{6}(?:-\d{6})?) before-restore|before restore (\d{8}-\d{6}(?:-\d{6})?))\.db")
+
+
+def backup_plan(cfg, keep_recent=20, keep_weeks=26, keep_restores=10) -> dict:
+    """Which database backups to keep. Automatic ones (made before each scan, named exactly as the program names
+    them): the newest `keep_recent`, and the
+    newest of each of the last `keep_weeks` weeks, so a mistake noticed weeks later can still be undone even when the
+    program is started many times a day. Copies kept before a restore: the newest `keep_restores`. Backups Jason made
+    (Back up now), copies or renamed backups, update backups (.zip) and the vault mirror are never removed, and a name
+    the program did not make (or with an impossible date) is left alone. Changes nothing."""
+    d = Path(cfg["_data"]) / "backups"
+    files = [p for p in d.iterdir() if p.is_file()] if d.is_dir() else []
+    auto, restores = [], []
+    for p in files:
+        r = RESTORE_COPY.fullmatch(p.name)
+        if r:
+            restores.append((r.group(1) or r.group(2), p))
+            continue
+        m = AUTO_BACKUP.fullmatch(p.name)
+        if m:
+            try:
+                _dt.datetime.strptime(m.group(1), "%Y%m%d-%H%M%S")
+            except ValueError:
+                continue                                 # not a date: not one of ours
+            auto.append((m.group(1), p))
+    auto.sort(reverse=True)
+    restores.sort(reverse=True)
+    keep = {p for _, p in auto[:keep_recent]}
+    weeks, cutoff = set(), _dt.datetime.now() - _dt.timedelta(weeks=keep_weeks)
+    for stamp, p in auto:                                # newest first: the first seen in a week is that week's newest
+        when = _dt.datetime.strptime(stamp, "%Y%m%d-%H%M%S")
+        week = tuple(when.isocalendar()[:2])
+        if when >= cutoff and week not in weeks:
+            weeks.add(week)
+            keep.add(p)
+    remove = [p for _, p in auto if p not in keep] + [p for _, p in restores[keep_restores:]]
+    return {"files": len(files), "bytes": sum(p.stat().st_size for p in files), "automatic": len(auto),
+            "remove": remove}
 
 
 def verify(con, cfg) -> dict:
@@ -560,10 +723,15 @@ def verify(con, cfg) -> dict:
     vault, mirror = Path(cfg["_data"]) / "vault", Path(cfg["_data"]) / "backups" / "vault-mirror"
     for a in con.execute("SELECT * FROM accepted"):
         out["accepted"] += 1
-        p = Path(a["vault_path"])
+        from .security import vault_path, contained
+        try:
+            p = vault_path(con, a, cfg)
+        except (ValueError, OSError):
+            out['problems'].append(f"{a['code']} {a['unit']}: vault location is outside this library")
+            continue
         if not p.exists():
             try:
-                m = mirror / p.relative_to(vault)
+                m = contained(mirror, mirror / p.relative_to(vault))
             except ValueError:
                 m = None
             if m and m.exists() and sha256(str(m)) == a["sha256"]:
@@ -609,7 +777,7 @@ def keep_revision_rising(db, rev_before: int, note: str):
         c.close()
 
 
-def _validate_backup_db(con):
+def _validate_backup_db(con, cfg=None):
     """Accept a BCC database, including older versions, before replacing any record."""
     ok = con.execute("PRAGMA integrity_check").fetchone()[0]
     if ok != "ok":
@@ -623,6 +791,13 @@ def _validate_backup_db(con):
     for table, columns in required.items():
         if table not in tables or not columns.issubset({r[1] for r in con.execute(f'PRAGMA table_info("{table}")')}):
             raise ValueError("This file is not a Book Command Center backup.")
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type IN ('trigger','view') LIMIT 1").fetchone():
+        raise ValueError('Backup contains unexpected database triggers or views.')
+    if cfg:
+        from .security import contained
+        vault = Path(cfg['_data']) / 'vault'
+        for row in con.execute('SELECT vault_path FROM accepted'):
+            contained(vault, row[0])
 
 
 def restore(cfg, backup_file: str) -> str:
@@ -637,14 +812,14 @@ def restore(cfg, backup_file: str) -> str:
     stage = None
     try:
         with closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)) as incoming:
-            _validate_backup_db(incoming)
+            _validate_backup_db(incoming, cfg)
             data.mkdir(parents=True, exist_ok=True)
             fd, name = tempfile.mkstemp(prefix='.restore-', suffix='.db', dir=data)
             os.close(fd)
             stage = Path(name)
             with closing(sqlite3.connect(stage)) as staged:
                 incoming.backup(staged)
-                _validate_backup_db(staged)
+                _validate_backup_db(staged, cfg)
         rev = _revision_of(live) if live.is_file() else 0
         keep_revision_rising(stage, rev, f"restored the record from the backup {src.name}")
         with closing(sqlite3.connect(stage)) as staged:

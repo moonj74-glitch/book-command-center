@@ -8,6 +8,20 @@ from .db import APP_DIR, log, meta_get, meta_set, now
 
 SEED = APP_DIR / "seed" / "books.json"
 LISTINGS = APP_DIR / "seed" / "listings.json"
+EXAMPLE = APP_DIR / "seed" / "books.example.json"
+SEED_MISSING_NOTE = ("The starting catalog (seed/books.json) is not installed, so there are no books yet. It is private and is not kept "
+                     "in the code repository. Put your catalog file at: {path}  (see seed/books.example.json for the format), "
+                     "then start the program again. Books are added the next time it starts; nothing is lost.")
+
+
+def seed_path() -> Path:
+    """Where the starting catalog is looked for: BCC_SEED if set, otherwise seed/books.json beside the program."""
+    import os
+    return Path(os.environ["BCC_SEED"]) if os.environ.get("BCC_SEED") else SEED
+
+
+def seed_missing() -> bool:
+    return not seed_path().is_file()
 
 
 def sync_locations(con, data) -> int:
@@ -77,8 +91,55 @@ def sync_books(con, data) -> int:
     return n
 
 
+def read_catalog(path):
+    """(data, None) for a usable catalog file, or (None, what is wrong with it). Read like config.json (a byte-order mark,
+    as Notepad and PowerShell write, is fine), and checked before anything is imported, so a half-valid file adds nothing."""
+    where = f"The catalog file {path} could not be used"
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
+    except UnicodeDecodeError:
+        return None, where + ": it is not UTF-8 text. Save it again as UTF-8 (Notepad: Save as, Encoding UTF-8)."
+    except ValueError as ex:
+        return None, where + f": it is not valid JSON ({ex}). A missing comma or bracket is the usual cause."
+    except OSError as ex:
+        return None, where + f": {ex}."
+    if not isinstance(data, dict) or not isinstance(data.get("books"), list):
+        return None, where + ': it must be one JSON object with a "books" list (see seed/books.example.json).'
+    for i, b in enumerate(data["books"], 1):
+        if not isinstance(b, dict):
+            return None, where + f": book {i} in the list is not an object."
+        for key in ("code", "title", "stage"):
+            if not isinstance(b.get(key), str) or not b.get(key).strip():
+                name = b.get("code") if isinstance(b.get("code"), str) else f"number {i}"
+                return None, where + f': book {name} has no "{key}".'
+    for key in ("extra_listings", "cleanup"):
+        if key in data and not isinstance(data[key], list):
+            return None, where + f': "{key}" must be a list.'
+    return data, None
+
+
 def seed(con, force: bool = False) -> int:
-    data = json.loads(SEED.read_text(encoding="utf-8"))
+    """Import the starting catalog. If the catalog file is not there (it is private and not in the repository) the program
+    still starts, with an empty catalog and a clear note, and picks the books up the next time it starts with the file in place."""
+    path = seed_path()
+    if not path.is_file():
+        if not meta_get(con, "seed_missing_noted"):
+            meta_set(con, "seed_missing_noted", now())
+            log(con, "program", "no starting catalog file", "catalog", note=SEED_MISSING_NOTE.format(path=path))
+            con.commit()
+        return 0
+    data, problem = read_catalog(path)
+    if problem:
+        # (0.4.6) A damaged catalog file must not stop the program from starting: nothing is imported or changed, the
+        # record stays as it was, and the problem is shown (on the command line and on Today) until the file is fixed.
+        if meta_get(con, "seed_problem") != problem:
+            meta_set(con, "seed_problem", problem)
+            log(con, "program", "catalog file not read", "catalog", note=problem)
+            con.commit()
+        return 0
+    if meta_get(con, "seed_problem"):
+        con.execute("DELETE FROM meta WHERE key='seed_problem'")
+        con.commit()
     if meta_get(con, "seeded") and not force:
         sync_books(con, data)
         sync_locations(con, data)

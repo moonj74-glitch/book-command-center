@@ -79,7 +79,8 @@ def folders(con, code=None, active_only=True):
 def add_folder(con, code, root_kind, rel, note, who="Jason", origin="Jason", cfg=None):
     if root_kind not in ROOT_KEYS:
         raise ValueError("Root must be icloud or dropbox")
-    rel = rel.strip().strip("\\/").replace("/", "\\")
+    from .security import relative_path
+    rel = str(relative_path(rel.strip())).replace("/", "\\")
     if not rel:
         raise ValueError("Give the folder's path inside iCloud Drive or Dropbox Moon Book")
     if not con.execute("SELECT 1 FROM books WHERE code=?", (code,)).fetchone():
@@ -404,7 +405,8 @@ def task_materials(con, code, task="review") -> dict:
     # the manuscript: the accepted one, or else the newest found (marked as not accepted)
     if acc_m and acc_m["accepted"]:
         a = acc_m["accepted"]
-        vault_ok = bool(a["vault_path"]) and os.path.exists(a["vault_path"])
+        from .security import vault_available
+        vault_ok = bool(a["vault_path"]) and vault_available(con, a)
         newer = f" — a newer, unaccepted file also exists: {acc_m['newest']['name']}" if acc_m["status"] == "newer file than accepted" else ""
         items.append({"need": "manuscript", "required": task in ("review", "finishing"), "label": "Full manuscript (accepted)" + newer,
                       "name": a["src_name"], "sha256": a["sha256"], "accepted": True, "accepted_at": a["accepted_at"],
@@ -423,7 +425,8 @@ def task_materials(con, code, task="review") -> dict:
             continue
         a = u["accepted"]
         if a:
-            ok = bool(a["vault_path"]) and os.path.exists(a["vault_path"])
+            from .security import vault_available
+            ok = bool(a["vault_path"]) and vault_available(con, a)
             newer = f" — a newer, unaccepted file also exists: {u['newest']['name']}" if u["status"] == "newer file than accepted" else ""
             items.append({"need": "chapter", "required": task == "drafting", "unit": u["unit"], "label": u["label"] + " (accepted)" + newer,
                           "name": a["src_name"], "sha256": a["sha256"], "accepted": True, "accepted_at": a["accepted_at"],

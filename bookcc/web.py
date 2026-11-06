@@ -5,106 +5,307 @@ import html
 import json
 import os
 import secrets
+import sys
+import time
 import threading
 import traceback
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import access, api, assign, clearance, handoff, logic
+from . import access, api, assign, clearance, handoff, logic, seed
 from .db import STAGES, meta_get
 from .scan import scan
 
 TOKEN = secrets.token_hex(16)
+SESSION = secrets.token_urlsafe(32)
+BOOTSTRAP = secrets.token_urlsafe(32)
+# The sign-in page. Its script (static/login.js; the page's security policy allows no script written into the page)
+# hands over the one-time key that the launcher put after the # in the link, then takes it out of the address bar.
+AUTH_PAGE = '''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Book Command Center</title><link rel="stylesheet" href="/static/app.css"><script src="/static/login.js" defer></script></head>
+<body><main><h1>Book Command Center</h1>
+<p>This browser is not signed in to the dashboard. Double-click <b>Start Book Command Center</b>: it signs this browser in
+and opens the dashboard (if it is already running, it does not start a second copy).</p>
+<form id="login" class="card" method="post" action="/session"><label>Or paste a one-time key <input type="password" name="key" autocomplete="off"></label>
+<button>Open dashboard</button></form></main></body></html>'''
+LOGIN_KEY_FILE = "dashboard-login.key"      # a one-time key for a second launch, in the data folder
+LOGIN_KEY_SECONDS = 600
+
+
+def _same(a, b) -> bool:
+    """Constant-time comparison that also copes with keys that are not plain ASCII (they are simply wrong)."""
+    return bool(a) and bool(b) and secrets.compare_digest(str(a).encode("utf-8"), str(b).encode("utf-8"))
+
+
+def issue_login_key(cfg) -> str:
+    """Started again while the dashboard is running: a fresh one-time key that signs this browser in to the running
+    dashboard. It is written to the data folder, readable only by this account, and accepted once, within ten minutes."""
+    key = secrets.token_urlsafe(32)
+    path = os.path.join(cfg["_data"], LOGIN_KEY_FILE)
+    os.makedirs(cfg["_data"], exist_ok=True)
+    tmp = path + ".new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as fh:
+        fh.write(key)
+    os.replace(tmp, path)
+    return key
+
+
+def _take_login_key(key) -> bool:
+    """Whether key is the one-time key a second launch left for this dashboard; it is used up either way once it matches."""
+    path = os.path.join(_cfg["_data"], LOGIN_KEY_FILE)
+    try:
+        if time.time() - os.stat(path).st_mtime > LOGIN_KEY_SECONDS:
+            os.remove(path)
+            return False
+        with open(path, encoding="ascii", errors="replace") as fh:
+            want = fh.read().strip()
+    except OSError:
+        return False
+    if not _same(key, want):
+        return False
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    return True
 SRC_OPTS = "".join(f"<option>{html.escape(x)}</option>" for x in logic.DECISION_SOURCES)
 LOCK = threading.Lock()
 
-CSS = """
-:root{--bg:#f6f4ef;--card:#fff;--ink:#1f2a37;--muted:#64707d;--line:#e3ded3;--accent:#2f5d8a;--ok:#2e7d4f;--warn:#b26a00;--bad:#b3261e;--chip:#eef2f6}
-@media (prefers-color-scheme:dark){:root{--bg:#15191e;--card:#1e242b;--ink:#e8ecf1;--muted:#9aa5b1;--line:#2d353e;--accent:#7fb0e0;--ok:#6cc18e;--warn:#f0b35a;--bad:#ff8a80;--chip:#28313b}
-button,.btn{color:#0f1419!important}button.light{color:var(--ink)!important}.msg{background:#1d3326;border-color:#2e5a3e;color:#cfe9d8}.err{background:#3a1f1c;border-color:#6b2b25;color:#f6d0cb}}
-a{color:var(--accent)}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,sans-serif}
-header{background:var(--card);border-bottom:1px solid var(--line);padding:12px 24px;display:flex;gap:18px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:2}
-header b{font-size:17px}nav a{margin-right:14px;color:var(--accent);text-decoration:none;font-weight:600}
-main{max-width:1250px;margin:0 auto;padding:20px 24px 60px}h1{font-size:24px;margin:8px 0 4px}h2{font-size:18px;margin:26px 0 8px}
-.muted{color:var(--muted)}.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:10px 0}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px}
-.book{display:block;text-decoration:none;color:inherit}.book:hover{border-color:var(--accent)}
-.code{font-weight:700;color:var(--accent);margin-right:6px}
-.chip{display:inline-block;background:var(--chip);border-radius:20px;padding:1px 9px;font-size:12px;margin:2px 4px 2px 0;white-space:nowrap}
-.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
-table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
-th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--line);vertical-align:top;font-size:14px}th{background:var(--chip);font-weight:600}
-td.path{font-size:12px;color:var(--muted);word-break:break-all}
-button,.btn{background:var(--accent);color:#fff;border:0;border-radius:6px;padding:6px 12px;font:inherit;font-size:14px;cursor:pointer;text-decoration:none;display:inline-block}
-button.light{background:var(--chip);color:var(--ink)}input,select,textarea{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
-form.inline{display:inline}.msg{background:#e7f3ec;border:1px solid #b9dcc6;color:#1d4d31;padding:10px 14px;border-radius:8px;margin:10px 0}
-.err{background:#fbe9e7;border-color:#f3b8b2;color:#7a1a12}.snip{font-size:13px;color:var(--muted)}mark{background:#ffe9a8;color:#222}
-.small{font-size:12px}details summary{cursor:pointer;color:var(--accent)}
-"""
+STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
+STATIC_FILES = ("app.css", "app.js", "theme.js", "icon.svg", "login.js")       # served by exact name only
+# The dashboard's own files only: no script written into a page can run, so text an AI sent can never act in it.
+CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+       "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'")
 
 e = lambda s: html.escape("" if s is None else str(s))
 
 
-def page(title, body, msg=None, err=None):
+NAV = [("Overview", [("today", "/", "◎", "Today"), ("work", "/work", "✓", "Work and results")]),
+       ("Books", [("decide", "/decide", "?", "Needs a decision"), ("flags", "/flags", "⚑", "Flags"),
+                  ("search", "/search", "⌕", "Search"), ("physical", "/physical", "❏", "Physical lookups")]),
+       ("Folders and AIs", [("folders", "/folders", "▤", "Folders"), ("handoffs", "/handoffs", "⇄", "Handoffs")]),
+       ("Record", [("cleanup", "/cleanup", "☐", "Cleanup list"), ("log", "/log", "↺", "History"),
+                   ("system", "/system", "⚙", "System"), ("help", "/help", "ⓘ", "Help")])]
+
+
+def _nav_counts():
+    """Small numbers beside the menu: what is waiting for Jason. Read-only, cheap queries."""
+    one = lambda q: _con.execute(q).fetchone()[0]
+    return {"work": one("SELECT COUNT(*) FROM receipts WHERE state='validated' AND COALESCE(jason_state,'pending')='pending'"),
+            "decide": one("SELECT COUNT(*) FROM files WHERE present=1 AND role='needs-decision'"),
+            "folders": len(access.open_proposals(_con))}
+
+
+def page(title, body, msg=None, err=None, active=None):
+    from . import __version__
     last = meta_get(_con, "last_scan", "never")
-    flash = (f'<div class="msg">{e(msg)}</div>' if msg else "") + (f'<div class="msg err">{e(err)}</div>' if err else "")
-    return f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{e(title)} · Book Command Center</title><style>{CSS}</style></head><body>
-<header><b>📚 Book Command Center</b><nav><a href="/">Books</a><a href="/flags">Flags</a><a href="/decide">Needs a decision</a>
-<a href="/search">Search</a><a href="/folders">Folders</a><a href="/handoffs">Handoffs</a><a href="/physical">Physical lookups</a><a href="/cleanup">Cleanup list</a><a href="/log">History</a></nav>
-<span class="muted small">Last scan: {e(last)}</span>
-{form('scan', 'Scan folders now', light=True)}{form('export', 'Export catalog', light=True)}</header>
-<main>{flash}{body}</main></body></html>"""
+    counts = _nav_counts()
+    nav = []
+    for group, items in NAV:
+        nav.append(f"<div class='navgroup'>{e(group)}</div>")
+        for key, href, ico, label in items:
+            n = counts.get(key)
+            badge = (f"<span class='count{' zero' if not n else ''}' title='{n} waiting'>{n}</span>" if n is not None else "")
+            cur = " aria-current='page'" if key == active else ""
+            nav.append(f"<a class='navlink' href='{href}'{cur}><span class='ico' aria-hidden='true'>{ico}</span>{e(label)}{badge}</a>")
+    flash = ((f'<div class="msg" role="status"><span>{e(msg)}</span><button class="x" type="button" aria-label="Dismiss">×</button></div>' if msg else "")
+             + (f'<div class="msg err" role="alert"><span>{e(err)}</span><button class="x" type="button" aria-label="Dismiss">×</button></div>' if err else ""))
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{e(title)} · Book Command Center</title><link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<script src="/static/theme.js?v={__version__}"></script><link rel="stylesheet" href="/static/app.css?v={__version__}">
+<script src="/static/app.js?v={__version__}" defer></script><script src="/static/login.js?v={__version__}" defer></script></head><body>
+<a class="skip" href="#content">Skip to the page</a>
+<aside class="side"><a class="brand" href="/"><span class="brand-mark">BCC</span><span class="brand-name">Book Command Center<small>version {e(__version__)} · this PC only</small></span></a>
+<nav aria-label="Main">{"".join(nav)}</nav>
+<div class="side-foot">Runs only on this computer (127.0.0.1). Nothing here is online.<br><button type="button" class="light" id="theme-toggle">Theme</button></div></aside>
+<div class="content"><div class="topbar"><div class="topbar-in">
+<form class="searchbox" method="get" action="/search" role="search"><span aria-hidden="true">⌕</span><input id="q" name="q" placeholder="Search every draft, dossier and review" aria-label="Search"><kbd title="Press / to search">/</kbd></form>
+<span class="lastscan">Last scan: {e(last)}</span>
+<span class="top-actions">{form('scan', 'Scan folders now', light=True, busy='Scanning… (this can take a few minutes)')}{form('export', 'Export catalog', light=True, busy='Exporting…')}</span>
+</div></div>
+<main id="content">{flash}{body}</main></div></body></html>"""
 
 
-def form(action, label, light=False, **fields):
+def form(action, label, light=False, busy=None, confirm=None, danger=False, **fields):
     hidden = "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in fields.items())
-    return (f'<form class="inline" method="post" action="/act"><input type="hidden" name="token" value="{TOKEN}">'
-            f'<input type="hidden" name="action" value="{e(action)}">{hidden}<button class="{"light" if light else ""}">{e(label)}</button></form>')
+    cls = " ".join(c for c in ("light" if light else "", "danger" if danger else "") if c)
+    attrs = (f' data-busy="{e(busy)}"' if busy else "") + (f' data-confirm="{e(confirm)}"' if confirm else "")
+    return (f'<form class="inline" method="post" action="/act"{attrs}><input type="hidden" name="token" value="{TOKEN}">'
+            f'<input type="hidden" name="action" value="{e(action)}">{hidden}<button class="{cls}">{e(label)}</button></form>')
+
+
+def _tile(n, label, href, sub, kind="act"):
+    cls = kind if n else "calm"
+    return (f"<a class='tile {cls}' href='{href}'><div class='num'>{n}</div><div class='lbl'>{e(label)}</div>"
+            f"<div class='sub'>{e(sub)}</div></a>")
+
+
+def _waiting_receipts():
+    return _con.execute("SELECT * FROM receipts WHERE state='validated' AND COALESCE(jason_state,'pending')='pending' "
+                        "ORDER BY id").fetchall()
+
+
+def _failed_open():
+    """Failed receipts whose assignment is still open: the AI has to fix and resend them."""
+    return _con.execute("SELECT r.* FROM receipts r JOIN assignments a ON a.id=r.assignment_id WHERE r.state='failed' "
+                        "AND a.state='open' AND NOT EXISTS (SELECT 1 FROM receipts r2 WHERE r2.assignment_id=r.assignment_id "
+                        "AND r2.id>r.id) ORDER BY r.id").fetchall()
+
+
+def _stale_results():
+    out = []
+    for (code,) in _con.execute("SELECT DISTINCT code FROM receipts WHERE state='validated' AND "
+                                "COALESCE(jason_state,'pending')!='declined'").fetchall():
+        out += [dict(x, book=code) for x in assign.affected(_con, code) if x["state"] == "stale"]
+    return out
 
 
 def home(msg=None, err=None):
     allflags = logic.flags(_con)
-    groups = {}
-    for b in _con.execute("SELECT * FROM books ORDER BY pilot DESC, COALESCE(catalog_no,999), title"):
-        groups.setdefault(b["stage"], []).append(b)
-    nd = sum(1 for f in allflags if f["kind"] == "needs-decision")
     warn = sum(1 for f in allflags if f["level"] == "warn")
-    out = [f"<h1>Books</h1><p class='muted'>{warn} open flags · {nd} files need a decision. "
-           "Stages marked <i>imported</i> come from the Oct 5 Book Catalog and wait for your confirmation. "
-           "</p>"]
-    pilots = [b for bs in groups.values() for b in bs if b["pilot"]]
+    waiting, failed, stale = _waiting_receipts(), _failed_open(), _stale_results()
+    nd = _con.execute("SELECT COUNT(*) FROM files WHERE present=1 AND role='needs-decision'").fetchone()[0]
+    props = len(access.open_proposals(_con))
+    conflicts = _con.execute("SELECT COUNT(*) FROM import_conflicts WHERE status='open'").fetchone()[0]
+    from . import __version__
+    out = [f"<div class='note hidden' id='whatsnew' data-version='{e(__version__)}'>Book Command Center {e(__version__)} is running. "
+           f"<a href='/help#new-{e(__version__.replace('.', '-'))}'>See what's new</a> "
+           "<button type='button' class='light' data-dismiss>Got it</button></div>",
+           "<h1>Today</h1><p class='lede'>What is waiting for you, what the AIs are working on, and every book. "
+           "The program points things out; it never decides for you.</p>"]
+    if not _con.execute("SELECT 1 FROM books LIMIT 1").fetchone() and seed.seed_missing():
+        out.append("<div class='note warn'><b>No books yet.</b> " + e(seed.SEED_MISSING_NOTE.format(path=seed.seed_path())) + "</div>")
+    elif meta_get(_con, "seed_problem"):
+        out.append("<div class='note warn'><b>The catalog file was not read.</b> " + e(meta_get(_con, "seed_problem"))
+                   + " Nothing in your record was changed. Fix the file and start the program again.</div>")
+    tiles = [(len(waiting), "Results to accept or decline", "/work#waiting", "validated by BCC's check; only you accept"),
+             (len(failed), "Receipts that failed the check", "/work#failed", "the AI has to fix and resend them", "alert"),
+             (len(stale), "Results now out of date", "/work#stale", "an input changed after the work was done"),
+             (nd, "Files to place", "/decide", "text files the scan could not identify"),
+             (props, "Folder suggestions", "/folders", "folders the check thinks belong to a book"),
+             (conflicts, "Import conflicts", "/work#conflicts", "findings that disagree with the record"),
+             (warn, "Flags to look at", "/flags", "duplicates, copies, missing files")]
+    if not any(t[0] for t in tiles):
+        out.append("<div class='allclear'><span aria-hidden='true'>✓</span> Nothing is waiting for you.</div>")
+    out.append("<div class='tiles'>" + "".join(_tile(*t) for t in tiles) + "</div>")
+    # what the AIs are working on, and what happened lately
+    work = api.work(_con)["books"]
+    titles = {r["code"]: r["title"] for r in _con.execute("SELECT code, title FROM books")}
+    rows = []
+    for w in work:
+        if not (w["next_authorized_action"] or w["holds"] or w["open_assignments"]):
+            continue
+        na = w["next_authorized_action"]
+        rows.append(f"<li><a href='/book/{e(w['code'])}'><span class='code'>{e(w['code'])}</span>{e(titles.get(w['code'], ''))}</a>"
+                    + (f"<div class='small'>Next: {e(na['text'])}{' <span class=badge>' + e(na['assigned_to']) + '</span>' if na['assigned_to'] else ''}</div>" if na else
+                       "<div class='small muted'>No next action authorized</div>")
+                    + "<div class='meta'>"
+                    + "".join(f"<span class='badge accent'>A{a['id']} {e(a['ai'])} · {e(a['task'])}</span> " for a in w["open_assignments"][:4])
+                    + (f"<span class='badge info'>{len(w['holds'])} on hold</span>" if w["holds"] else "") + "</div></li>")
+    events = _con.execute("SELECT * FROM events ORDER BY id DESC LIMIT 8").fetchall()
+    out.append("<div class='two'><div><h2>In progress</h2><div class='card'>"
+               + ("<ul class='plain'>" + "".join(rows) + "</ul>" if rows else
+                  "<div class='empty'>No book has a next action, a hold or an open assignment.</div>")
+               + "</div></div><div><h2>Lately</h2><div class='card'><ul class='plain timeline'>"
+               + "".join(f"<li><span class='muted'>{e(r['at'][5:16])}</span><span><b>{e(r['action'])}</b> · {e(r['target'] or '')}"
+                         f"<span class='muted'> · {e(r['who'])}</span></span></li>" for r in events)
+               + "</ul><a class='small' href='/log'>All history →</a></div></div></div>")
+    out.append(_library(allflags))
+    return page("Today", "".join(out), msg, err, active="today")
+
+
+def _check_chip(code):
+    """The book's latest Publishing Checker result, as a card badge: only a full pass on the whole chapter list is
+    "certified"; a limited-coverage pass, a failed check and an out-of-date one each say so."""
+    chk, st = logic.latest_check(_con, code)
+    if not chk:
+        return []
+    cov = logic.check_coverage(chk)
+    if st["state"] == "stale":
+        return ["<span class='badge warn' title='An input changed after the check: run it again'>check out of date</span>"]
+    if chk["certified"] and cov == "full":
+        return ["<span class='badge ok' title='Full pass on every part of the chapter list (text comparison only)'>certified</span>"]
+    if cov == "limited":
+        return ["<span class='badge warn' title='The checked text matches, but some content was not checked'>limited check</span>"]
+    return [f"<span class='badge bad' title='{e(chk['result'])}'>check not passed</span>"]
+
+
+def _library(allflags):
+    """Every book, grouped by stage, with a filter. Each card says how far along it is and what needs a look."""
+    groups = {}
+    books = _con.execute("SELECT * FROM books ORDER BY pilot DESC, COALESCE(catalog_no,999), title").fetchall()
+    for b in books:
+        groups.setdefault(b["stage"], []).append(b)
+    nexts = {r["code"]: r for r in _con.execute("SELECT * FROM next_actions WHERE cleared_at IS NULL")}
+    held = {r[0] for r in _con.execute("SELECT code FROM holds WHERE cleared_at IS NULL")}
+    pilots = [b for b in books if b["pilot"]]
     order = [("Pilot books", pilots)] + [(st, [b for b in groups.get(st, []) if not b["pilot"]]) for st in STAGES]
+    present = [st for st in STAGES if groups.get(st)]
+    out = ["<section id='library'><h2>Books <span class='muted small' id='libcount'></span></h2>"
+           "<div class='filterbar'><input type='search' id='libfilter' placeholder='Filter by code or title' aria-label='Filter books'>"
+           "<button type='button' class='pill' data-stage='all' aria-pressed='true'>All</button>"
+           "<button type='button' class='pill' data-stage='pilot' aria-pressed='false'>Pilot</button>"
+           + "".join(f"<button type='button' class='pill' data-stage='{e(st)}' aria-pressed='false'>{e(st)}</button>" for st in present)
+           + "</div><p class='tiny muted'>Stages marked <i>imported</i> come from the Oct 5 Book Catalog and wait for your confirmation.</p>"]
     for st, bs in order:
         if not bs:
             continue
-        out.append(f"<h2>{e(st)} <span class='muted small'>({len(bs)})</span></h2><div class='grid'>")
-        if st.startswith("Pilot"):
-            pass
+        out.append(f"<div class='libgroup'><h3>{e(st)} <span class='muted small groupcount'>({len(bs)})</span></h3><div class='grid'>")
         for b in bs:
             units = logic.book_units(_con, b["code"]) if b["pilot"] or _scanned(b["code"]) else []
             acc = sum(1 for u in units if u["accepted"])
             fl = sum(1 for f in allflags if f["book"] == b["code"] and f["level"] == "warn")
-            chips = []
-            if b["pilot"]:
-                chips.append(f"<span class='chip'>{e(b['stage'])}</span>")
-            if not b["stage_source"].startswith("confirmed"):
-                chips.append("<span class='chip'>imported stage</span>")
-            if units:
-                chips.append(f"<span class='chip'>{acc}/{len(units)} parts accepted</span>")
+            chips = [f"<span class='badge accent'>{e(b['stage'])}</span>"]
+            if not (b["stage_source"] or "").startswith("confirmed"):
+                chips.append("<span class='badge'>imported stage</span>")
             fst = access.folder_state(_con, b["code"])
             if not fst["ok"]:
-                chips.append(f"<span class='chip warn'>{e(fst['state'])}</span>")
-            elif not units:
-                chips.append("<span class='chip'>no parts found yet</span>")
+                chips.append(f"<span class='badge warn'>{e(fst['state'])}</span>")
             if fl:
-                chips.append(f"<span class='chip warn'>{fl} flags</span>")
-            out.append(f"<a class='card book' href='/book/{e(b['code'])}'><span class='code'>{e(b['code'])}</span>"
-                       f"<b>{e(b['title'])}</b><div>{''.join(chips)}</div></a>")
-        out.append("</div>")
-    return page("Books", "".join(out), msg, err)
+                chips.append(f"<span class='badge warn'>{fl} flag{'s' if fl != 1 else ''}</span>")
+            if b["code"] in held:
+                chips.append("<span class='badge info'>on hold</span>")
+            if b["code"] in nexts:
+                chips.append(f"<span class='badge ok'>next: {e((nexts[b['code']]['assigned_to'] or 'set'))}</span>")
+            chips += _check_chip(b["code"])
+            bar = ""
+            if units:
+                pct = round(100 * acc / len(units))
+                bar = (f"<div class='progress-label'><span>{acc} of {len(units)} parts accepted</span><span>{pct}%</span></div>"
+                       f"<div class='progress' role='img' aria-label='{pct}% accepted'><span style='width:{pct}%'></span></div>")
+            elif fst["ok"]:
+                bar = "<div class='tiny muted'>No parts found yet</div>"
+            text = " ".join(x for x in (b["code"], b["title"], b["subtitle"] or "", b["stage"] or "") if x).lower()
+            out.append(f"<a class='card book' href='/book/{e(b['code'])}' data-text='{e(text)}' data-stage='{e(b['stage'])}'"
+                       f"{' data-pilot' if b['pilot'] else ''}><div><span class='code'>{e(b['code'])}</span>"
+                       f"<span class='title'>{e(b['title'])}</span></div><div class='meta'>{''.join(chips)}</div>{bar}</a>")
+        out.append("</div></div>")
+    out.append("</section>")
+    return "".join(out)
+
+
+_help = {}
+
+
+def help_page():
+    """The README, inside the dashboard, with its contents beside it. Read again only when the file changes."""
+    from .db import APP_DIR
+    from . import helpdoc
+    path = APP_DIR / "README.md"
+    try:
+        st = path.stat()
+    except OSError:
+        return page("Help", "<h1>Help</h1><div class='empty'>README.md is not in the program folder.</div>", active="help")
+    if _help.get("key") != (st.st_mtime, st.st_size):
+        _help.update(key=(st.st_mtime, st.st_size), data=helpdoc.render(path.read_text(encoding="utf-8", errors="replace")))
+    toc, body = _help["data"]
+    return page("Help", "<div class='helpgrid'><nav class='card toc' aria-label='Contents'><b>Contents</b><ul class='plain small'>"
+                + "".join(f"<li><a href='#{e(s)}'>{e(t)}</a></li>" for s, t in toc)
+                + "</ul><p class='tiny muted'>This is README.md from the program folder.</p></nav>"
+                f"<article class='helpdoc'>{body}</article></div>", active="help")
 
 
 def _scanned(code):
@@ -114,12 +315,34 @@ def _scanned(code):
 def book_page(code, msg=None, err=None):
     b = _con.execute("SELECT * FROM books WHERE code=?", (code,)).fetchone()
     if not b:
-        return page("Not found", "<p>No such book.</p>")
+        return page("Not found", "<div class='empty'>No such book. <a href='/'>Back to Today</a></div>")
     units = logic.book_units(_con, code)
     fl = logic.flags(_con, code)
     stage_opts = "".join(f"<option {'selected' if s == b['stage'] else ''}>{e(s)}</option>" for s in STAGES)
-    out = [f"<h1><span class='code'>{e(code)}</span>{e(b['title'])}</h1>",
-           f"<p class='muted'>{e(b['subtitle'] or '')}</p>",
+    sm0 = clearance.summary(_con, code)
+    acc_n = sum(1 for u in units if u["accepted"])
+    na0, holds0 = access.next_action(_con, code), access.holds(_con, code)
+    open_a = _con.execute("SELECT COUNT(*) FROM assignments WHERE code=? AND state='open'", (code,)).fetchone()[0]
+    wait_n = _con.execute("SELECT COUNT(*) FROM receipts WHERE code=? AND state='validated' AND COALESCE(jason_state,'pending')='pending'",
+                          (code,)).fetchone()[0]
+    warn_n = sum(1 for f in fl if f["level"] == "warn")
+    glance = [("Stage", f"<span class='small'>{e(b['stage'])}</span>"
+               + ("" if (b["stage_source"] or "").startswith("confirmed") else "<div class='tiny muted'>imported, unconfirmed</div>")),
+              ("Parts accepted", f"{acc_n} / {len(units)}" if units else "<span class='small muted'>none found</span>"),
+              ("Open issues", f"<a href='/book/{e(code)}/issues'>{sm0['open']}</a>"),
+              ("Flags", f"<span class='{'warn' if warn_n else ''}'>{warn_n}</span>"),
+              ("Holds", f"<span class='{'warn' if holds0 else ''}'>{len(holds0)}</span>"),
+              ("Next action", f"<span class='small'>{e(na0['assigned_to'] or 'set')}</span>" if na0 else "<span class='small muted'>none</span>"),
+              ("Open assignments", str(open_a)),
+              ("Results for you", f"<a class='{'warn' if wait_n else ''}' href='/work?book={e(code)}#waiting'>{wait_n}</a>")]
+    sections = [("parts", "Parts"), ("authority", "Folders and authority"), ("assignments", "Assignments"),
+                ("chapters", "Chapter list"), ("checker", "Publishing Checker"), ("clearance", "Clearance"), ("flags", "Flags"),
+                ("files", "All files")]
+    out = [f"<p class='crumb'><a href='/'>Today</a> › {e(b['stage'])}</p>",
+           f"<h1><span class='code'>{e(code)}</span>{e(b['title'])}</h1>",
+           f"<p class='lede'>{e(b['subtitle'] or '')}</p>",
+           "<div class='glance'>" + "".join(f"<div class='card'><div class='k'>{e(k)}</div><div class='v'>{v}</div></div>" for k, v in glance) + "</div>",
+           "<nav class='sectnav' aria-label='On this page'>" + "".join(f"<a href='#{a}'>{e(t)}</a>" for a, t in sections) + "</nav>",
            f"<div class='card'><b>Stage:</b> {e(b['stage'])} <span class='muted'>({e(b['stage_source'])}, {e(b['stage_date'])})</span>"
            f"<form method='post' action='/act' style='margin-top:8px'><input type='hidden' name='token' value='{TOKEN}'>"
            f"<input type='hidden' name='action' value='stage'><input type='hidden' name='code' value='{e(code)}'>"
@@ -127,24 +350,25 @@ def book_page(code, msg=None, err=None):
            f"<button>Confirm stage</button></form>"
            f"<p class='small muted'>Only your explicit instruction sets the stage. A finished draft, cover or review packet does not move a book.</p>"
            f"<b>Working folder (iCloud):</b> {e(b['working'] or '—')}<br><b>Dropbox Moon Book:</b> {e(b['dropbox'] or '—')}</div>"]
-    out.append(_book_access_section(code))
+    access_html = _book_access_section(code)
     if not units:
         sb = _cfg.get("scan_books")
         why = (f"{code} is not in <code>scan_books</code> in config.json." if sb != "all" and code not in (sb or [])
                else e(access.folder_state(_con, code)["text"]) if not access.folder_state(_con, code)["ok"]
                else "Its folders were scanned, but no chapter or manuscript files were recognized. See <a href='/decide'>Needs a decision</a>.")
-        out.append(f"<p class='muted'>No parts found for this book. {why}</p>")
+        out.append(f"<h2 id='parts'>Parts</h2><div class='empty'>No parts found for this book. {why}</div>")
     else:
-        out.append("<h2>Parts</h2><table><tr><th>Part</th><th>Accepted file</th><th>Newest file found</th><th>Status</th><th></th></tr>")
+        out.append("<h2 id='parts'>Parts</h2><div class='tablewrap'><table><tr><th>Part</th><th>Accepted file</th><th>Newest file found</th><th>Status</th><th></th></tr>")
         for u in units:
             a, n = u["accepted"], u["newest"]
-            cls = {"accepted": "ok", "newer file than accepted": "warn"}.get(u["status"], "muted")
+            cls = {"accepted": "ok", "newer file than accepted": "warn"}.get(u["status"], "")
             out.append(f"<tr><td><b>{e(u['label'])}</b><br><span class='small muted'>{e(u['title'] or '')}</span></td>"
                        f"<td>{e(a['src_name']) + '<br><span class=small>accepted ' + e(a['accepted_at'][:16]) + '</span>' if a else '—'}</td>"
                        f"<td>{e(n['name']) + '<br><span class=small>' + e(logic.fmt_time(n['mtime'])) + ' · ' + e(n['root_kind']) + (' · ' + str(n['words']) + ' words' if n['words'] else '') + '</span>' if n else '<span class=muted>no draft file</span>'}</td>"
-                       f"<td class='{cls}'>{e(u['status'])}<br><span class='small muted'>{len(u['candidates'])} candidate file(s)</span></td>"
-                       f"<td><a class='btn' href='/book/{e(code)}/{e(u['unit'])}'>Open</a></td></tr>")
-        out.append("</table>")
+                       f"<td><span class='badge {cls}'>{e(u['status'])}</span><br><span class='tiny muted'>{len(u['candidates'])} candidate file(s)</span></td>"
+                       f"<td><a class='btn light' href='/book/{e(code)}/{e(u['unit'])}'>Open</a></td></tr>")
+        out.append("</table></div>")
+    out.append(access_html)
     ls = _con.execute("SELECT * FROM listings WHERE code=?", (code,)).fetchall()
     if ls:
         out.append("<h2>Editions and stores</h2><table><tr><th>Format</th><th>Store</th><th>Status</th><th>ID / link</th><th>Next action</th><th>Evidence</th></tr>")
@@ -154,12 +378,12 @@ def book_page(code, msg=None, err=None):
                        f"<td class='small muted'>{e(l['evidence_date'])} · {e(l['source'])}</td></tr>")
         out.append("</table>")
     exp = logic.expected_parts(_con, code)
-    out.append("<h2>Chapter list</h2><div class='card'><p class='small muted'>The parts this book must contain, in reading order. "
+    out.append("<h2 id='chapters'>Chapter list</h2><div class='card'><p class='small muted'>The parts this book must contain, in reading order. "
                "Without it, no check can be certified complete. Example: <code>FM, INT, C1-C15, IL1, CON</code></p>"
                f"<form method='post' action='/act'><input type='hidden' name='token' value='{TOKEN}'><input type='hidden' name='action' value='parts'>"
                f"<input type='hidden' name='code' value='{e(code)}'><input name='spec' size='60' value='{e(', '.join(exp))}' placeholder='INT, C1-C15, CON'> "
                f"<button>Save chapter list</button></form></div>")
-    out.append("<h2>Publishing Checker</h2><div class='card'>"
+    out.append("<h2 id='checker'>Publishing Checker</h2><div class='card'>"
                "<p class='small muted'>Builds the checker's manifest from the parts you have accepted, in chapter-list order. "
                "A result is <b>certified</b> only when the text matches <i>and</i> every part on the chapter list was included. "
                "Even then it is a text comparison, not publication approval.</p>"
@@ -171,34 +395,45 @@ def book_page(code, msg=None, err=None):
             tag = f" <span class='warn'>· out of date ({e(c['stale_reason'])})</span>"
         elif chk and c["id"] == chk["id"] and st["state"] == "stale":
             tag = f" <span class='warn'>· out of date ({e(st['why'])})</span>"
-        cert = " <span class='ok'>· certified complete</span>" if c["certified"] else ""
+        cov = logic.check_coverage(c)
+        if c["certified"] and cov == "full":
+            cert, cls = " <span class='ok'>· certified complete (full pass)</span>", "ok"
+        elif c["certified"]:
+            cert, cls = (" <span class='warn'>· marked certified before coverage was recorded; the report shows "
+                         + ("limited coverage, so this is NOT a full pass" if cov == "limited" else "no readable result line, so open the report to confirm"
+                            if logic.report_present(c) else "nothing: the report is no longer there, so run the check again") + "</span>"), "warn"
+        elif cov == "limited":
+            cert, cls = " <span class='warn'>· limited coverage: NOT certified</span>", "warn"
+        else:
+            cert, cls = "", ("bad" if not str(c["result"]).startswith("NOT RUN") else "muted")
         probs = json.loads(c["problems"] or "[]")
-        out.append(f"<div class='small'>{e(c['at'])}: <b>{e(c['result'])}</b>{cert}{tag}"
+        out.append(f"<div class='small'>{e(c['at'])}: <b class='{cls}'>{e(c['result'])}</b>{cert}{tag}"
                    + (f"<br><span class='muted'>Incomplete because: {e('; '.join(probs))}</span>" if probs else "")
                    + f"<br><span class='muted'>{e(c['report_path'])}</span></div>")
     out.append("</div>")
     sm = clearance.summary(_con, code)
     verdict = f"<b class='{_vclass(sm)}'>{e(clearance.STATE_TEXT[sm['state']])}</b>"
-    out.append(f"<h2>Finishing and source clearance</h2><div class='card'>{verdict} "
+    out.append(f"<h2 id='clearance'>Finishing and source clearance</h2><div class='card'>{verdict} "
                f"<a href='/book/{e(code)}/issues'>Open the issue list ({sm['open']} open of {sm['total']})</a>"
                + _blocker_list(sm)
                + "<div class='small muted'>" + " · ".join(f"{e(k)}: {v}" for k, v in sm["by_category"].items()) + "</div></div>")
     warn = [f for f in fl if f["level"] == "warn"]
     info = [f for f in fl if f["level"] != "warn"]
-    if warn or info:
-        out.append(f"<h2>Flags ({len(warn)} to look at, {len(info)} for information)</h2>")
-        out.append(flag_table(warn + info))
+    out.append(f"<h2 id='flags'>Flags ({len(warn)} to look at, {len(info)} for information)</h2>")
+    out.append(flag_table(warn + info) if warn or info else "<div class='empty'>No flags for this book.</div>")
     files = _con.execute("SELECT * FROM files WHERE (book=? OR folder_book=?) AND present=1 ORDER BY role, rel", (code, code)).fetchall()
+    out.append(f"<h2 id='files'>All files ({len(files)})</h2>")
     if files:
-        out.append(f"<h2>All files ({len(files)})</h2><details><summary>Show every file the scan found, grouped by role</summary>")
+        out.append("<details><summary>Show every file the scan found, grouped by role</summary>")
         out.append(file_table(files))
         out.append("</details>")
     return page(b["title"], "".join(out), msg, err)
 
 
-def _post(action, inner, **hidden):
+def _post(action, inner, confirm=None, **hidden):
     h = "".join(f"<input type='hidden' name='{e(k)}' value='{e(v)}'>" for k, v in hidden.items())
-    return (f"<form method='post' action='/act' class='small' style='margin:6px 0'><input type='hidden' name='token' value='{TOKEN}'>"
+    ask = f" data-confirm='{e(confirm)}'" if confirm else ""
+    return (f"<form method='post' action='/act' class='small' style='margin:6px 0'{ask}><input type='hidden' name='token' value='{TOKEN}'>"
             f"<input type='hidden' name='action' value='{e(action)}'>{h}{inner}</form>")
 
 
@@ -206,14 +441,16 @@ ACC_CLASS = {"readable": "ok", "verified": "ok", "found": "ok", "ready": "ok"}
 
 
 def _book_access_section(code):
-    out = ["<h2>Folders, access and authority</h2><div class='card'>"]
+    out = ["<h2 id='authority'>Folders, access and authority</h2><div class='card'>"]
     fs = access.folder_state(_con, code)
     out.append(f"<b>Folders:</b> <span class='{'ok' if fs['state'] == 'verified' else 'warn'}'>{e(fs['state'])}</span> "
                f"<span class='small muted'>{e(fs['text'])}</span><ul>")
     for f in access.folders(_con, code):
         out.append(f"<li class='small'>{e(f['root_kind'])}: {e(f['rel'])} · <span class='{ACC_CLASS.get(f['state'], 'warn')}'>{e(f['state'])}</span>"
                    f" <span class='muted'>({e(f['origin'])}{', checked ' + e(f['checked_at'][:16]) if f['checked_at'] else ''})</span> "
-                   + _post("folder_retire", "<button class='light'>Remove from register</button>", folder=f["id"]).replace("<form", "<form style='display:inline'") + "</li>")
+                   + _post("folder_retire", "<button class='light danger'>Remove from register</button>", folder=f["id"],
+                           confirm="Take this folder out of the book's register? Its files stop counting as the book's; nothing on disk changes.")
+                   .replace("<form", "<form style='display:inline'") + "</li>")
     out.append("</ul>")
     for p in access.open_proposals(_con, code):
         out.append(_post("proposal", f"<span class='warn'>Folder check suggests:</span> {e(p['root_kind'])}: <b>{e(p['rel'])}</b> "
@@ -238,13 +475,15 @@ def _book_access_section(code):
                   f"<span class='small muted'>set {e(na['set_at'][:16])}</span>" if na else "<span class='muted'>none: AIs are told to ask you first</span>")
                + _post("next_set", "<input name='text' size='55' placeholder='What the AIs are authorized to do next'> "
                        "<input name='assigned_to' size='12' placeholder='Assigned to'> <button>Authorize</button>", code=code)
-               + (_post("next_clear", "<input name='note' size='30' placeholder='Note'> <button class='light'>Clear</button>", code=code) if na else "")
+               + (_post("next_clear", "<input name='note' size='30' placeholder='Note'> <button class='light danger'>Clear</button>", code=code,
+                        confirm="Clear the next authorized action? AIs will be told to ask you first.") if na else "")
                + "</div>")
     hl = access.holds(_con, code)
     out.append("<div style='margin-top:10px'><b>Holds:</b> " + ("<span class='muted'>none</span>" if not hl else "")
                + "<ul>" + "".join(f"<li class='small'>{e(h['unit'] or 'Whole book')}: {e(h['text'])} <span class='muted'>({e(h['set_at'][:10])})</span>"
-                                  + _post("hold_clear", "<input name='note' size='20' placeholder='Why cleared'> <button class='light'>Clear hold</button>",
-                                          hold=h["id"]).replace("<form", "<form style='display:inline'") + "</li>" for h in hl) + "</ul>"
+                                  + _post("hold_clear", "<input name='note' size='20' placeholder='Why cleared'> <button class='light danger'>Clear hold</button>",
+                                          hold=h["id"], confirm="Clear this hold? AIs may then change that part.")
+                                  .replace("<form", "<form style='display:inline'") + "</li>" for h in hl) + "</ul>"
                + _post("hold_set", "<input name='unit' size='6' placeholder='Part'> <input name='text' size='50' placeholder='What must not change'> "
                        "<button class='light'>Add hold</button>", code=code) + "</div>")
     hs = handoff.handoffs(_con, code)
@@ -268,31 +507,31 @@ def _book_access_section(code):
 def _assignments_section(code):
     """Assignments (Jason's) and work receipts (the AIs'), with BCC's check and Jason's decision kept apart."""
     rows = assign.assignments(_con, code)
-    out = ["<h2>Assignments and work receipts</h2><div class='card'><p class='small muted'>An assignment records the exact prompt, "
+    out = ["<h2 id='assignments'>Assignments and work receipts</h2><div class='card'><p class='small muted'>An assignment records the exact prompt, "
            "inputs and rules given to one AI. Its work receipt is <b>received</b>, then <b>validated</b> by BCC's own check "
            "(inputs unchanged, every page proven read for a review), and only you <b>accept</b> the result.</p>"]
     for a in rows[:12]:
         scope = a["scope"] if isinstance(a["scope"], str) else ", ".join(a["scope"])
-        out.append(f"<div class='small' style='margin:8px 0'><b>A{a['assignment']}</b> {e(a['ai'])} · {e(a['task'])} · {e(scope)}"
+        out.append(f"<div class='small' style='margin:8px 0'><a href='/assignment/{a['assignment']}'><b>A{a['assignment']}</b></a> {e(a['ai'])} · {e(a['task'])} · {e(scope)}"
                    f"{' · round ' + str(a['round']) if a['round'] else ''} · <b>{e(a['state'])}</b> · {e(a['created'][:16])} "
-                   f"<a href='/api/assignment/{a['assignment']}'>card</a>"
+                   f"<a href='/assignment/{a['assignment']}'>open</a>"
                    + (_post("handoff_make", "<button class='light'>Packet for this assignment</button>", code=code,
                             assignment=a["assignment"]).replace("<form", "<form style='display:inline'") if a["state"] == "open" else "")
-                   + (_post("assign_withdraw", "<button class='light'>Withdraw</button>", assignment=a["assignment"])
+                   + (_post("assign_withdraw", "<button class='light danger'>Withdraw</button>", assignment=a["assignment"],
+                            confirm=f"Withdraw assignment A{a['assignment']}? Its packets are marked out of date and no receipt can be recorded for it.")
                       .replace("<form", "<form style='display:inline'") if a["state"] == "open" else ""))
         for rr in a["receipts"]:
             v = assign.receipt_view(_con, rr["receipt"])
             probs = v["validation"].get("problems") or []
             cov = v["validation"].get("coverage") or {}
             now_st = v["now"]["state"]
-            out.append(f"<div style='margin-left:18px'>R{rr['receipt']} · <span class='{'ok' if v['state'] == 'validated' else 'bad'}'>{e(v['state'])}</span>"
+            out.append(f"<div style='margin-left:18px'><a href='/receipt/{rr['receipt']}'>R{rr['receipt']}</a> · <span class='{'ok' if v['state'] == 'validated' else 'bad'}'>{e(v['state'])}</span>"
                        + (f" · coverage {'complete' if cov.get('complete') else 'partial'}{' (declared)' if cov.get('declared_only') else ''}" if cov else "")
                        + (f" · <span class='warn'>{e(now_st)}: {e('; '.join(v['now']['changed_inputs'])[:200])}</span>" if now_st == "stale" else "")
                        + (f"<br><span class='warn'>{e('; '.join(probs)[:400])}</span>" if probs else "")
                        + f" · your decision: <b>{e(v['jason']['state'])}</b>"
-                       + (_post("receipt_decide", "<input name='note' size='22' placeholder='Note'> <button name='choice' value='accept'>Accept result</button> "
-                                "<button class='light' name='choice' value='decline'>Decline</button>", receipt=rr["receipt"])
-                          .replace("<form", "<form style='display:inline'") if v["state"] == "validated" and v["jason"]["state"] == "pending" else "")
+                       + (f" <a class='btn' href='/receipt/{rr['receipt']}'>Read it and decide</a>"
+                          if v["state"] == "validated" and v["jason"]["state"] == "pending" else "")
                        + "</div>")
         out.append("</div>")
     rounds = _con.execute("SELECT id, kind FROM rounds WHERE code=? ORDER BY id", (code,)).fetchall()
@@ -306,6 +545,364 @@ def _assignments_section(code):
                      "<button>Assign</button>", code=code))
     out.append("</div>")
     return "".join(out)
+
+
+TASK_LABEL = access.TASKS
+
+
+def _scope_text(scope):
+    return scope if isinstance(scope, str) else ", ".join(scope or []) or "whole book"
+
+
+def work_page(q, msg=None, err=None):
+    """Every assignment and work receipt across the books: what waits for Jason, what failed, what is out of date."""
+    book = ((q.get("book") or [""])[0] or "").upper()
+    ai = ((q.get("ai") or [""])[0] or "").strip()
+    keep = lambda code, name: (not book or code == book) and (not ai or (name or "").casefold() == ai.casefold())
+    assignments = {a["assignment"]: a for a in assign.assignments(_con) if keep(a["book"], a["ai"])}
+    codes = [r[0] for r in _con.execute("SELECT code FROM books ORDER BY code")]
+    ais = sorted({r[0] for r in _con.execute("SELECT DISTINCT ai FROM assignments")}, key=str.casefold)
+    out = ["<h1>Work and results</h1><p class='lede'>Each assignment records the exact prompt, inputs and rules you gave one AI. "
+           "Its work receipt is <b>received</b>, then <b>validated</b> by BCC's own check, and only you <b>accept</b> it. "
+           "A check of page fingerprints shows which extracted text was delivered; it is not proof that an AI read or understood it.</p>",
+           "<form method='get' action='/work' class='filterbar'><select name='book' aria-label='Book'><option value=''>All books</option>"
+           + "".join(f"<option {'selected' if c == book else ''}>{e(c)}</option>" for c in codes)
+           + "</select><select name='ai' aria-label='AI'><option value=''>All AIs</option>"
+           + "".join(f"<option {'selected' if a.casefold() == ai.casefold() else ''}>{e(a)}</option>" for a in ais)
+           + "</select><button class='light'>Show</button>" + ("<a class='small' href='/work'>Clear</a>" if book or ai else "") + "</form>"]
+
+    def rrow(r, extra=""):
+        a = assignments.get(r["assignment_id"])
+        if not a:
+            return ""
+        v = json.loads(r["validation"] or "{}")
+        cov = v.get("coverage") or {}
+        covtxt = ("complete" + (" (declared)" if cov.get("declared_only") else "")) if cov.get("complete") else "incomplete"
+        return (f"<tr><td><a href='/receipt/{r['id']}'><b>R{r['id']}</b></a></td><td><a href='/book/{e(a['book'])}'>{e(a['book'])}</a></td>"
+                f"<td>{e(a['ai'])}</td><td>{e(TASK_LABEL.get(a['task'], a['task']))}<div class='tiny muted'>{e(_scope_text(a['scope']))}</div></td>"
+                f"<td class='small'>{e((r['received_at'] or '')[:16])}</td><td class='small'>{e(covtxt)}</td>{extra}</tr>")
+
+    waiting = [r for r in _waiting_receipts() if r["assignment_id"] in assignments]
+    out.append(f"<section id='waiting'><h2>Waiting for your decision <span class='muted small'>({len(waiting)})</span></h2>")
+    out.append("<div class='tablewrap'><table><tr><th>Result</th><th>Book</th><th>AI</th><th>Task</th><th>Received</th><th>Coverage</th><th></th></tr>"
+               + "".join(rrow(r, f"<td><a class='btn' href='/receipt/{r['id']}'>Review and decide</a></td>") for r in waiting)
+               + "</table></div>" if waiting else "<div class='empty'>No result is waiting for you.</div>")
+    out.append("</section>")
+    failed = [r for r in _failed_open() if r["assignment_id"] in assignments]
+    out.append(f"<section id='failed'><h2>Failed BCC's check <span class='muted small'>({len(failed)})</span></h2>")
+    if failed:
+        out.append("<p class='small muted'>The AI can fix the problems and send the receipt again; the failed one stays in the history.</p>"
+                   "<div class='tablewrap'><table><tr><th>Result</th><th>Book</th><th>AI</th><th>Task</th><th>Received</th><th>Coverage</th><th>Problems</th></tr>"
+                   + "".join(rrow(r, "<td class='small bad'>" + e("; ".join(json.loads(r["validation"] or "{}").get("problems") or [])[:260]) + "</td>")
+                             for r in failed) + "</table></div>")
+    else:
+        out.append("<div class='empty'>No failed receipt is waiting to be resent.</div>")
+    out.append("</section>")
+    stale = [x for x in _stale_results() if x["assignment"] in assignments]
+    out.append(f"<section id='stale'><h2>Out of date <span class='muted small'>({len(stale)})</span></h2>")
+    if stale:
+        out.append("<div class='tablewrap'><table><tr><th>Result</th><th>Book</th><th>AI</th><th>Task</th><th>What changed</th></tr>"
+                   + "".join(f"<tr><td><a href='/receipt/{x['receipt']}'><b>R{x['receipt']}</b></a></td><td>{e(x['book'])}</td><td>{e(x['ai'])}</td>"
+                             f"<td>{e(TASK_LABEL.get(x['task'], x['task']))}</td><td class='small warn'>{e('; '.join(x['changed_inputs'])[:300])}</td></tr>"
+                             for x in stale) + "</table></div>")
+    else:
+        out.append("<div class='empty'>No validated result has had its inputs change.</div>")
+    out.append("</section>")
+    open_a = [a for a in assignments.values() if a["state"] == "open"]
+    out.append(f"<section id='open'><h2>Open assignments <span class='muted small'>({len(open_a)})</span></h2>")
+    if open_a:
+        out.append("<div class='tablewrap'><table><tr><th>Assignment</th><th>Book</th><th>AI</th><th>Task</th><th>Made</th><th>Receipts so far</th><th></th></tr>"
+                   + "".join(f"<tr><td><b>A{a['assignment']}</b>{'<div class=tiny>round ' + str(a['round']) + '</div>' if a['round'] else ''}</td>"
+                             f"<td><a href='/book/{e(a['book'])}'>{e(a['book'])}</a></td><td>{e(a['ai'])}</td>"
+                             f"<td>{e(TASK_LABEL.get(a['task'], a['task']))}<div class='tiny muted'>{e(_scope_text(a['scope']))}</div></td>"
+                             f"<td class='small'>{e(a['created'][:16])}</td><td class='small'>"
+                             + (", ".join(f"<a href='/receipt/{x['receipt']}'>R{x['receipt']}</a> {e(x['state'])}" for x in a["receipts"]) or "none yet")
+                             + f"</td><td class='small'><a class='btn light' href='/assignment/{a['assignment']}'>Open</a></td></tr>" for a in open_a)
+                   + "</table></div>")
+    else:
+        out.append("<div class='empty'>No open assignment. Assign work from a book's page.</div>")
+    out.append("</section>")
+    conflicts = _con.execute("SELECT * FROM import_conflicts WHERE status='open' ORDER BY code, id").fetchall()
+    conflicts = [c for c in conflicts if not book or c["code"] == book]
+    out.append(f"<section id='conflicts'><h2>Import conflicts <span class='muted small'>({len(conflicts)})</span></h2>")
+    if conflicts:
+        out.append("<p class='small muted'>A findings import disagreed with what was recorded. Nothing was overwritten; decide each on the book's issue list.</p>"
+                   "<div class='tablewrap'><table><tr><th>Book</th><th>What</th><th>Recorded</th><th>Incoming</th></tr>"
+                   + "".join(f"<tr><td><a href='/book/{e(c['code'])}/issues'>{e(c['code'])}</a></td><td class='small'>{e(c['kind'])} {e(c['target'])} · {e(c['field'])}</td>"
+                             f"<td class='small'>{e((c['existing'] or '')[:160])}</td><td class='small'>{e((c['incoming'] or '')[:160])}</td></tr>" for c in conflicts)
+                   + "</table></div>")
+    else:
+        out.append("<div class='empty'>No import conflicts.</div>")
+    out.append("</section>")
+    done = _con.execute("SELECT r.* FROM receipts r JOIN assignments a ON a.id=r.assignment_id "
+                        "WHERE r.jason_state IN ('accepted','declined') AND (?='' OR a.code=?) AND (?='' OR lower(a.ai)=lower(?)) "
+                        "ORDER BY r.jason_at DESC LIMIT 40", (book, book, ai, ai)).fetchall()
+    if done:
+        out.append("<section id='decided'><h2>Decided</h2><div class='tablewrap'><table><tr><th>Result</th><th>Book</th><th>AI</th><th>Task</th>"
+                   "<th>Received</th><th>Coverage</th><th>Your decision</th></tr>"
+                   + "".join(rrow(r, f"<td><span class='badge {'ok' if r['jason_state'] == 'accepted' else 'bad'}'>{e(r['jason_state'])}</span>"
+                                     f"<div class='tiny muted'>{e((r['jason_at'] or '')[:16])}</div></td>") for r in done)
+                   + "</table></div></section>")
+    return page("Work and results", "".join(out), msg, err, active="work")
+
+
+def assignment_page(aid, msg=None, err=None):
+    """One assignment: the exact prompt and what an AI needs to start, ready to copy; its inputs, holds and receipts."""
+    a = _con.execute("SELECT * FROM assignments WHERE id=?", (aid,)).fetchone()
+    if not a:
+        return page("Not found", "<div class='empty'>No such assignment.</div>", active="work")
+    b = _con.execute("SELECT title FROM books WHERE code=?", (a["code"],)).fetchone()
+    scope_l = json.loads(a["scope"]) if a["scope"] else None
+    task, scope = TASK_LABEL.get(a["task"], a["task"]), _scope_text(scope_l)
+    port = _cfg.get("port", 8765)
+    state_badge = {"open": "accent", "done": "ok", "withdrawn": "bad"}.get(a["state"], "")
+    out = [f"<p class='crumb'><a href='/work'>Work and results</a> › <a href='/book/{e(a['code'])}'>{e(a['code'])}</a> › A{a['id']}</p>",
+           f"<h1>Assignment A{a['id']} · {e(a['ai'])} <span class='badge {state_badge}'>{e(a['state'])}</span></h1>"
+           f"<p class='lede'>{e(task)} · {e(scope)} · <a href='/book/{e(a['code'])}'>{e(b['title'] if b else a['code'])}</a>"
+           + (f" · round {a['round_id']}" if a["round_id"] else "") + (f" · {e(a['purpose'])}" if a["purpose"] else "") + "</p>"]
+    if a["state"] == "open":
+        local = (f"Book Command Center assignment A{a['id']} for {a['ai']}: {task} of {a['code']} ({scope}).\n"
+                 f"1. Your assignment card (prompt, inputs, rules, receipt template): http://127.0.0.1:{port}/api/assignment/{a['id']}\n"
+                 f"2. Resume the task in one answer: http://127.0.0.1:{port}/api/resume/{a['code']}?assignment={a['id']}&ai={urllib.parse.quote(a['ai'])}\n"
+                 f"3. Read each input page by page with http://127.0.0.1:{port}/api/read/REF and keep every page's chunk_sha256.\n"
+                 f"4. When you finish, POST your work receipt as JSON to http://127.0.0.1:{port}/api/receipts with the token "
+                 f"{a['receipt_token']}.\nBCC checks it; only Jason accepts it. Guide: docs\\BCC-AI-Access-Guide.md in the program folder.")
+        mine = [h for h in handoff.handoffs(_con, a["code"]) if json.loads(h["manifest"] or "{}").get("assignment") == a["id"]
+                and h["state"] == "current"]
+        checks = [(h, handoff.check(_con, h)) for h in mine]
+        hs = [h for h, ck in checks if ck["current"]]
+        stale_pk = [(h, ck) for h, ck in checks if not ck["current"]]
+        out.append("<div class='card decide'><h3>Give this to the AI</h3><div class='two'><div>"
+                   f"<label class='small muted' for='prompt'>The exact prompt</label><textarea id='prompt' rows='8' readonly>{e(a['prompt'])}</textarea>"
+                   "<div class='formrow'><button type='button' data-copy='#prompt'>Copy the prompt</button></div></div><div>"
+                   f"<label class='small muted' for='local'>For an AI on this PC (Claude Code, Codex)</label><textarea id='local' rows='8' readonly>{e(local)}</textarea>"
+                   "<div class='formrow'><button type='button' class='light' data-copy='#local'>Copy the instructions</button></div></div></div>"
+                   "<h3>For a cloud AI</h3><p class='small'>It reads a packet in the Dropbox handoff folder: the exact files, their fingerprints, "
+                   "this assignment and how to report back.</p>"
+                   + (f"<p class='small'>Current packet: <b>{e(hs[0]['packet_id'])}</b></p><input id='packet' class='path' value='{e(hs[0]['path'])}' readonly size='70'> "
+                      "<button type='button' class='light' data-copy='#packet'>Copy the folder</button>" if hs else "")
+                   + "".join(f"<p class='small warn'>Packet {e(h['packet_id'])} is out of date: {e(ck['why'])}. Make a fresh one.</p>"
+                             for h, ck in stale_pk)
+                   + _post("handoff_make", "<button" + (" class='light'" if hs else "") + " data-busy='Making the packet…'>"
+                           + ("Make a fresh packet" if hs else "Make a packet for this assignment") + "</button>", code=a["code"], assignment=a["id"])
+                   + "</div>")
+    held = assign.holds_for(_con, a["code"], scope_l)
+    if held:
+        out.append("<div class='note warn'><b>On hold (Jason's; must not change):</b> "
+                   + "; ".join(f"{e(h['unit'])}: {e(h['text'])}" for h in held) + "</div>")
+    rs = _con.execute("SELECT * FROM receipts WHERE assignment_id=? ORDER BY id", (aid,)).fetchall()
+    out.append("<h2>Work receipts</h2>" + ("<ul class='plain'>" + "".join(
+        f"<li><a href='/receipt/{r['id']}'><b>R{r['id']}</b></a> · {e((r['received_at'] or '')[:16])} · "
+        f"<span class='badge {'ok' if r['state'] == 'validated' else 'bad'}'>{e(r['state'])}</span> · your decision: {e(r['jason_state'])}</li>"
+        for r in rs) + "</ul>" if rs else "<div class='empty'>No receipt yet.</div>"))
+    inputs = json.loads(a["inputs"])
+    out.append("<h2>Inputs</h2><div class='tablewrap'><table><tr><th>Ref</th><th>Part</th><th>File</th><th>Required</th><th>Fingerprint</th></tr>"
+               + "".join(f"<tr><td class='mono'>{e(i.get('ref') or '—')}</td><td>{e(i.get('unit') or i.get('need'))}</td>"
+                         f"<td class='small'>{e(i.get('name') or i.get('unavailable') or '')}</td><td>{'yes' if i.get('required') else ''}</td>"
+                         f"<td class='mono tiny'>{e((i.get('sha256') or '')[:16])}</td></tr>" for i in inputs) + "</table></div>")
+    out.append(f"<h2>Record</h2><div class='card'><dl class='kv'><dt>Assigned</dt><dd>{e(a['created'][:16])} by {e(a['created_by'])}</dd>"
+               f"<dt>Rules</dt><dd>{e(a['rules_version'])} <span class='tiny muted'>{e(a['workflow_rules'] or '')}</span></dd>"
+               f"<dt>Program</dt><dd>Book Command Center {e(a['bcc_version'])}</dd>"
+               + (f"<dt>Repeat of</dt><dd><a href='/assignment/{a['repeat_of']}'>A{a['repeat_of']}</a></dd>" if a["repeat_of"] else "")
+               + (f"<dt>Closed</dt><dd>{e(a['closed_at'][:16])}</dd>" if a["closed_at"] else "")
+               + f"</dl><p class='tiny'><a href='/api/assignment/{a['id']}'>The card as the AIs see it (JSON)</a></p>"
+               + (_post("assign_withdraw", "<button class='light danger'>Withdraw this assignment</button>", assignment=a["id"],
+                        confirm=f"Withdraw assignment A{a['id']}? Its packets are marked out of date and no receipt can be recorded for it.")
+                  if a["state"] == "open" else "") + "</div>")
+    return page(f"Assignment A{aid}", "".join(out), msg, err, active="work")
+
+
+def receipt_page(rid, q, msg=None, err=None):
+    """One AI's result: what was asked, what BCC's check found, the result itself, and Jason's decision."""
+    try:
+        v = assign.receipt_view(_con, rid)
+    except LookupError:
+        return page("Not found", "<div class='empty'>No such result.</div>", active="work")
+    a = _con.execute("SELECT * FROM assignments WHERE id=?", (v["assignment"],)).fetchone()
+    b = _con.execute("SELECT title FROM books WHERE code=?", (v["book"],)).fetchone()
+    val, jason, now_st = v["validation"], v["jason"], v["now"]
+    probs, notes = val.get("problems") or [], val.get("notes") or []
+    task = TASK_LABEL.get(a["task"], a["task"])
+    scope = _scope_text(json.loads(a["scope"]) if a["scope"] else None)
+    out = [f"<p class='crumb'><a href='/work'>Work and results</a> › <a href='/book/{e(v['book'])}'>{e(v['book'])}</a> › R{v['receipt']}</p>",
+           f"<h1>Result R{v['receipt']} · {e(v['ai'])}</h1><p class='lede'>{e(task)} · {e(scope)} · "
+           f"<a href='/book/{e(v['book'])}'>{e(b['title'] if b else v['book'])}</a></p>"]
+    checked = {"validated": "done", "failed": "fail"}.get(v["state"], "wait")
+    decided = {"accepted": "done", "declined": "fail"}.get(jason["state"], "wait")
+    out.append("<div class='state-row'><span class='step done'>✓ Received " + e((v["received_at"] or "")[:16]) + "</span><span class='arrow'>→</span>"
+               f"<span class='step {checked}'>{'✓' if checked == 'done' else '✗' if checked == 'fail' else '…'} BCC's check: {e(v['state'])}</span>"
+               + (f"<span class='arrow'>→</span><span class='step {decided}'>Your decision: {e(jason['state'])}"
+                  + (f" {e((jason['at'] or '')[:16])}" if jason["at"] else "") + "</span>" if v["state"] != "failed" or jason["at"] else
+                  "<span class='arrow'>→</span><span class='step'>Nothing for you to decide: the AI fixes it and sends it again</span>")
+               + "</div>")
+    if now_st["state"] == "stale":
+        out.append("<div class='note warn'><b>Out of date:</b> " + e("; ".join(now_st["changed_inputs"])) + "</div>")
+    if now_st.get("other_parts_changed"):
+        out.append("<div class='note'>Other parts of the book changed after this check: " + e("; ".join(now_st["other_parts_changed"][:10])) + "</div>")
+    if v["state"] == "validated" and jason["state"] == "pending":
+        out.append(f"<div class='card decide'><h3>Your decision</h3><p class='small'>Accepting records that you accept this result. BCC checks it "
+                   "again first and refuses if an input changed or the assignment was withdrawn. It changes nothing else: no manuscript "
+                   "is accepted and no stage moves.</p>"
+                   + _post("receipt_decide", "<button type='submit' disabled hidden aria-hidden='true' tabindex='-1'></button>"
+                           "<div class='formrow'><input name='note' size='40' placeholder='Note (optional)'> "
+                           "<button class='good' name='choice' value='accept' data-busy='Accepting…'>Accept this result</button> "
+                           "<button class='light danger' name='choice' value='decline' data-confirm='Decline this result? It will not be offered for reuse.'>"
+                           "Decline</button></div>", receipt=v["receipt"]) + "</div>")
+    elif jason["note"]:
+        out.append(f"<div class='note'>Your note: {e(jason['note'])}</div>")
+    out.append("<div class='two'><div>")
+    out.append("<h2>BCC's check</h2><div class='card'>"
+               + ("<ul>" + "".join(f"<li class='bad'>{e(p)}</li>" for p in probs) + "</ul>" if probs else "<p class='ok'><b>No problems found.</b></p>")
+               + ("<p class='small muted'>" + "<br>".join(e(n) for n in notes) + "</p>" if notes else ""))
+    per = (val.get("coverage") or {}).get("per_input") or {}
+    if per:
+        out.append("<table><tr><th>Input</th><th>Coverage of its extracted text</th></tr>"
+                   + "".join(f"<tr><td class='mono'>{e(k)}</td><td class='{'ok' if str(x).startswith('complete') else 'warn'} small'>{e(x)}</td></tr>"
+                             for k, x in per.items()) + "</table>")
+    out.append(f"<p class='tiny muted'>Checked {e(val.get('checked_at', ''))} by {e(val.get('checked_by', ''))}. "
+               "Fingerprints show which extracted text was delivered, not that it was read or understood; notes, images and layout "
+               "that extraction leaves out still need the original.</p></div>")
+    out.append("<h2>The result</h2>")
+    o = v["output"]
+    out.append(f"<div class='card'><dl class='kv'><dt>File</dt><dd>{e(o['name'] or '(no name given)')}</dd>"
+               f"<dt>Fingerprint</dt><dd class='mono tiny'>{e(o['sha256'])}</dd></dl>")
+    if o.get("retained"):
+        try:
+            pg = assign.output_page(_con, rid, (q.get("start") or ["0"])[0], 20000)
+            nav = []
+            if pg["start"] > 0:
+                nav.append(f"<a href='/receipt/{rid}?start={max(0, pg['start'] - 20000)}'>← Earlier</a>")
+            if pg["next"]:
+                nav.append(f"<a href='/receipt/{rid}?start={pg['end']}'>Continue →</a>")
+            out.append(f"<p class='tiny muted'>Characters {pg['start']:,}–{pg['end']:,} of {pg['total_chars']:,}</p>"
+                       f"<div class='output prose'>{e(pg['text'])}</div><p class='small'>{' · '.join(nav)}</p>")
+        except (LookupError, ValueError) as ex:
+            out.append(f"<p class='bad small'>{e(ex)}</p>")
+    else:
+        out.append("<p class='small muted'>Only the file's name and fingerprint were recorded; the result itself is wherever the AI saved it.</p>")
+    r = _con.execute("SELECT notes, coverage FROM receipts WHERE id=?", (rid,)).fetchone()
+    if r["notes"]:
+        out.append(f"<h3>The AI's notes</h3><div class='output'>{e(r['notes'])}</div>")
+    out.append("</div></div><div>")
+    out.append(f"<h2>What was asked</h2><div class='card'><dl class='kv'><dt>Assignment</dt><dd><a href='/assignment/{a['id']}'>A{a['id']}</a> · {e(a['state'])}</dd>"
+               f"<dt>AI</dt><dd>{e(a['ai'])}</dd><dt>Task</dt><dd>{e(task)}</dd><dt>Parts</dt><dd>{e(scope)}</dd>"
+               + (f"<dt>Round</dt><dd>{a['round_id']}</dd>" if a["round_id"] else "")
+               + (f"<dt>Purpose</dt><dd>{e(a['purpose'])}</dd>" if a["purpose"] else "")
+               + f"<dt>Assigned</dt><dd>{e(a['created'][:16])} by {e(a['created_by'])}</dd><dt>Rules</dt><dd>{e(a['rules_version'])}"
+               f"<div class='tiny muted'>{e(a['workflow_rules'] or '')}</div></dd><dt>Via</dt><dd>{e(v['via'])}</dd></dl>"
+               f"<details><summary>The exact prompt</summary><div class='output'>{e(a['prompt'])}</div></details>"
+               f"<details><summary>Inputs and their fingerprints</summary><table><tr><th>Input</th><th>Part</th><th>Required</th></tr>"
+               + "".join(f"<tr><td class='small'>{e(i.get('ref') or '—')} {e(i.get('name') or i.get('unavailable') or '')}</td>"
+                         f"<td>{e(i.get('unit') or i.get('need'))}</td><td>{'yes' if i.get('required') else ''}</td></tr>"
+                         for i in json.loads(a["inputs"]))
+               + "</table></details>"
+               f"<p class='tiny'><a href='/api/receipt/{rid}'>This receipt as the AIs see it (JSON)</a></p></div>")
+    others = _con.execute("SELECT id, state, jason_state FROM receipts WHERE assignment_id=? AND id!=? ORDER BY id", (a["id"], rid)).fetchall()
+    if others:
+        out.append("<h3>Other receipts for this assignment</h3><ul class='plain small'>"
+                   + "".join(f"<li><a href='/receipt/{x['id']}'>R{x['id']}</a> · {e(x['state'])} · your decision: {e(x['jason_state'])}</li>" for x in others)
+                   + "</ul>")
+    out.append("</div></div>")
+    return page(f"Result R{rid}", "".join(out), msg, err, active="work")
+
+
+def _size(n):
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:,.0f} {unit}" if unit == "bytes" else f"{n:,.1f} {unit}"
+        n /= 1024
+
+
+def _age(ts):
+    import time
+    d = max(0, time.time() - ts)
+    return ("just now" if d < 90 else f"{d / 60:.0f} minutes ago" if d < 5400 else f"{d / 3600:.0f} hours ago" if d < 129600
+            else f"{d / 86400:.0f} days ago")
+
+
+def system_page(msg=None, err=None, check=False):
+    """This install, for checking it: version, database health, backups, the last update, folders and settings."""
+    import platform
+    from pathlib import Path
+    from . import __version__
+    from .db import APP_DIR, revision
+    data = Path(_cfg["_data"])
+    db = data / "bookcc.db"
+    one = lambda q: _con.execute(q).fetchone()[0]
+    health = _con.execute("PRAGMA quick_check").fetchone()[0] if check else None
+    out = ["<h1>System</h1><p class='lede'>This install, so you can check it: which version is running, whether the record is healthy, "
+           "when it was last backed up, and where everything is.</p>"]
+    out.append("<div class='glance'>"
+               f"<div class='card'><div class='k'>Version</div><div class='v'>{e(__version__)}</div></div>"
+               + (f"<div class='card'><div class='k'>Database</div><div class='v {'ok' if health == 'ok' else 'bad'}'>{'healthy' if health == 'ok' else 'PROBLEM'}</div></div>"
+                  if check else "<div class='card'><div class='k'>Database</div><div class='v small'><a href='/system?check=1'>Check it now</a></div>"
+                                "<div class='tiny muted'>reads the whole record; a few seconds</div></div>")
+               + f"<div class='card'><div class='k'>Books</div><div class='v'>{one('SELECT COUNT(*) FROM books')}</div></div>"
+               f"<div class='card'><div class='k'>Files on record</div><div class='v'>{one('SELECT COUNT(*) FROM files WHERE present=1'):,}</div></div>"
+               f"<div class='card'><div class='k'>Accepted versions</div><div class='v'>{one('SELECT COUNT(*) FROM accepted WHERE superseded_at IS NULL')}</div></div>"
+               f"<div class='card'><div class='k'>Record revision</div><div class='v'>{revision(_con):,}</div></div></div>")
+    if check and health != "ok":
+        out.append(f"<div class='msg err'>The database check reported: {e(health)}. Restore the newest backup (README, Install or update).</div>")
+    backups = sorted((p for p in (data / "backups").glob("*") if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True) \
+        if (data / "backups").is_dir() else []
+    newest = backups[0].stat().st_mtime if backups else None
+    import time
+    old = newest is None or time.time() - newest > 7 * 86400
+    out.append("<div class='two'><div><h2>Backups</h2><div class='card'>"
+               + (f"<p class='{'warn' if old else 'ok'}'><b>Newest backup: {e(_age(newest))}</b></p>" if newest else "<p class='warn'><b>No backup yet.</b></p>")
+               + ("<p class='small warn'>It is more than a week old. Back up now, or scan (a scan backs up first).</p>" if newest and old else "")
+               + (lambda pl: f"<p class='small muted'>{pl['files']} backup file(s), {e(_size(pl['bytes']))}. Kept: every backup you made, "
+                  "the newest 20 automatic ones (one is made before each scan) and one for each of the last 26 weeks, the newest 10 "
+                  "copies made before a restore, and every update backup.</p>")(logic.backup_plan(_cfg))
+               + "<ul class='plain small'>" + "".join(f"<li>{e(p.name)} <span class='muted'>· {e(_size(p.stat().st_size))} · {e(_age(p.stat().st_mtime))}</span></li>"
+                                                      for p in backups[:6]) + "</ul>"
+               + f"<div class='formrow'>{form('backup', 'Back up now', busy='Backing up…')} "
+                 f"{form('verify', 'Verify the record', light=True, busy='Verifying…')}</div>"
+               + "<p class='tiny muted'>Verify checks every accepted file in the vault against its fingerprint and puts back missing ones from the backup mirror.</p></div>")
+    log = data / "install-log.txt"
+    last = None
+    if log.is_file():
+        for line in reversed(log.read_text(encoding="utf-8", errors="replace").splitlines()):
+            try:
+                last = (line[:19], json.loads(line[20:]))
+                break
+            except ValueError:
+                continue
+    out.append("<h2>Last install or update</h2><div class='card'>")
+    if last:
+        at, r = last
+        state = ("<span class='badge ok'>installed and checked</span>" if r.get("ok") else
+                 "<span class='badge bad'>failed; the previous version was put back</span>" if r.get("rolled_back") else
+                 "<span class='badge warn'>stopped before changing anything</span>" if r.get("stopped") else "<span class='badge bad'>failed</span>")
+        out.append(f"<dl class='kv'><dt>When</dt><dd>{e(at)}</dd><dt>From → to</dt><dd>{e(r.get('from'))} → {e(r.get('to'))}</dd>"
+                   f"<dt>Result</dt><dd>{state}</dd>"
+                   + (f"<dt>Tests on this PC</dt><dd>{e(r.get('tests'))}</dd>" if r.get("tests") else "")
+                   + (f"<dt>Why</dt><dd class='small'>{e(r.get('stopped') or r.get('failed'))}</dd>" if r.get("stopped") or r.get("failed") else "")
+                   + (f"<dt>Backup</dt><dd class='path'>{e(r.get('backup'))}</dd>" if r.get("backup") else "") + "</dl>")
+    else:
+        out.append("<p class='small muted'>No record of an install here (data\\install-log.txt). Versions installed by copying files by hand leave none.</p>")
+    out.append("</div></div><div><h2>Where everything is</h2><div class='card'><dl class='kv'>"
+               f"<dt>Program</dt><dd class='path'>{e(APP_DIR)}</dd><dt>Data</dt><dd class='path'>{e(data)}</dd>"
+               f"<dt>Database</dt><dd>{e(_size(db.stat().st_size)) if db.is_file() else '—'}</dd>"
+               f"<dt>Handoff folder</dt><dd class='path'>{e(_cfg.get('_handoffs'))} "
+               + ("<span class='badge ok'>found</span>" if Path(_cfg.get("_handoffs") or "").is_dir() else "<span class='badge warn'>not found</span>") + "</dd>")
+    for kind, root in (_cfg.get("roots") or {}).items():
+        out.append(f"<dt>{e(kind)}</dt><dd class='path'>{e(root)} "
+                   + ("<span class='badge ok'>found</span>" if root and Path(root).is_dir() else "<span class='badge warn'>not found</span>") + "</dd>")
+    vault = data / "vault"
+    vfiles = [p for p in vault.rglob("*") if p.is_file()] if vault.is_dir() else []
+    sb = _cfg.get("scan_books")
+    out.append(f"<dt>Vault</dt><dd>{len(vfiles)} accepted file(s), {e(_size(sum(p.stat().st_size for p in vfiles)))}</dd>"
+               f"<dt>Books scanned</dt><dd>{'all registered books' if sb == 'all' else e(', '.join(sb or [])) or 'none'}</dd>"
+               f"<dt>Last scan</dt><dd>{e(meta_get(_con, 'last_scan', 'never'))}</dd>"
+               f"<dt>Python</dt><dd>{e(platform.python_version())} ({e(platform.system())})<div class='path'>{e(sys.executable)}</div>"
+               "<div class='tiny muted'>Where a guide says <code>py -3</code>, this full path works too.</div></dd>"
+               f"<dt>Dashboard</dt><dd>http://127.0.0.1:{e(_cfg.get('port', 8765))}, this computer only</dd></dl>"
+               "<p class='tiny muted'>Settings are in config.json in the program folder (README, Settings). Updates never change it.</p></div>"
+               "<h2>For AIs on this PC</h2><div class='card small'>The read-only interface starts at <a href='/api'>/api</a>; "
+               "the guide is docs\\BCC-AI-Access-Guide.md. The one thing an AI may send is a work receipt for its own assignment.</div>"
+               "</div></div>")
+    return page("System", "".join(out), msg, err, active="system")
 
 
 def folders_page(msg=None, err=None):
@@ -334,7 +931,7 @@ def folders_page(msg=None, err=None):
         out.append(f"<h2>iCloud folders not matched to any book ({len(lc['unmatched_icloud'])})</h2><p class='small muted'>"
                    "Some may be books that aren't registered yet; others aren't books at all.</p><ul>"
                    + "".join(f"<li class='small'>{e(d)}</li>" for d in lc["unmatched_icloud"]) + "</ul>")
-    return page("Folders", "".join(out), msg, err)
+    return page("Folders", "".join(out), msg, err, active="folders")
 
 
 def handoffs_page(msg=None, err=None):
@@ -360,25 +957,33 @@ def handoffs_page(msg=None, err=None):
                + (_post("handoff_clear", f"<button class='light'>Clear the copied files of {n_old} out-of-date packet(s)</button> "
                         "<span class='muted'>Keeps each packet's READ ME and fingerprints, so earlier work stays traceable.</span>")
                   if n_old else ""))
-    out.append(f"<h2>Packets ({len(hs)})</h2><table><tr><th>Packet</th><th>Book</th><th>Task</th><th>Made</th><th>State</th><th>Folder</th></tr>")
+    out.append(f"<h2>Packets ({len(hs)})</h2><div class='tablewrap'><table><tr><th>Packet</th><th>Book</th><th>Task</th><th>For</th>"
+               "<th>Made</th><th>State</th><th>Folder</th></tr>")
     for h in hs:
         ck = handoff.check(_con, h)
-        out.append(f"<tr><td><b>{e(h['packet_id'])}</b></td><td><a href='/book/{e(h['code'])}'>{e(h['code'])}</a></td><td>{e(h['task'])}</td>"
-                   f"<td class='small'>{e(h['created'][:16])}</td><td class='{'ok' if ck['current'] else 'warn'}'>"
-                   f"{'current' if ck['current'] else 'OUTDATED: ' + e(ck['why'])}"
-                   + (f"<br><span class='muted small'>copied files cleared {e(h['files_cleared'][:16])}</span>" if h["files_cleared"] else "")
-                   + f"</td><td class='path'>{e(h['path'])}</td></tr>")
-    out.append("</table>")
-    return page("Handoffs", "".join(out), msg, err)
+        aid = json.loads(h["manifest"] or "{}").get("assignment")
+        out.append(f"<tr><td style='white-space:nowrap'><b>{e(h['packet_id'])}</b></td><td><a href='/book/{e(h['code'])}'>{e(h['code'])}</a></td>"
+                   f"<td>{e(h['task'])}</td><td class='small'>{e(h['assigned_to'] or 'any AI')}"
+                   + (f"<div><a href='/assignment/{aid}'>A{aid}</a></div>" if aid else "")
+                   + f"</td><td class='small'>{e(h['created'][:16])}</td><td>"
+                   + ("<span class='badge ok'>current</span>" if ck["current"] else f"<span class='badge warn'>out of date</span><div class='tiny muted'>{e(ck['why'])}</div>")
+                   + (f"<div class='muted tiny'>copied files cleared {e(h['files_cleared'][:16])}</div>" if h["files_cleared"] else "")
+                   + f"</td><td class='path'>{e(h['path'])}"
+                   + (f"<input type='hidden' id='pk{h['id']}' value='{e(h['path'])}'><div><button type='button' class='light' "
+                      f"data-copy='#pk{h['id']}'>Copy folder</button></div>" if ck["current"] else "") + "</td></tr>")
+    out.append("</table></div>")
+    return page("Handoffs", "".join(out), msg, err, active="handoffs")
 
 
 def unit_page(code, unit, msg=None, err=None):
     units = {u["unit"]: u for u in logic.book_units(_con, code)}
     u = units.get(unit)
     if not u:
-        return page("Not found", "<p>No such part.</p>")
+        return page("Not found", f"<div class='empty'>No such part. <a href='/book/{e(code)}'>Back to {e(code)}</a></div>")
     a = u["accepted"]
-    out = [f"<p><a href='/book/{e(code)}'>← {e(code)}</a></p><h1>{e(code)} · {e(u['label'])}</h1>"]
+    out = [f"<p class='crumb'><a href='/'>Today</a> › <a href='/book/{e(code)}'>{e(code)}</a> › {e(u['label'])}</p>"
+           f"<h1><span class='code'>{e(code)}</span>{e(u['label'])}</h1>"
+           + (f"<p class='lede'>{e(u['title'])}</p>" if u.get("title") else "")]
     held = [h for h in access.holds(_con, code) if not h["unit"] or h["unit"] == unit or unit == "M"]
     if held:
         out.append("<div class='card'><b class='warn'>On hold:</b> " + "; ".join(e(h["text"]) for h in held)
@@ -388,7 +993,7 @@ def unit_page(code, unit, msg=None, err=None):
                    f"<span class='small'>Decision: {e(a['decision_source'] or '')} · Scope: {e(a['scope'] or '')} · Note: {e(a['evidence'])}</span><br>"
                    f"<span class='small muted'>Fingerprint (sha256): {e(a['sha256'])}</span><br><span class='small muted'>Vault copy: {e(a['vault_path'])}</span><br>"
                    f"<span class='small muted'>First line (used as the checker heading): {e(a['first_line'])}</span><br>"
-                   f"{form('unaccept', 'Withdraw acceptance', light=True, code=code, unit=unit)}</div>")
+                   f"{form('unaccept', 'Withdraw acceptance', light=True, danger=True, code=code, unit=unit, confirm='Withdraw the acceptance of this part? The vault copy and the history are kept.')}</div>")
     else:
         out.append("<div class='card'>No version of this part has been accepted yet. Accepting copies that exact file into the program's vault, so the accepted text is kept even if the original changes.</div>")
     out.append("<h2>Candidate files</h2><p class='small muted'>Newest first. The program never decides which one is final: you do.</p><table>"
@@ -396,7 +1001,8 @@ def unit_page(code, unit, msg=None, err=None):
     for f in sorted(u["candidates"], key=lambda f: -(f["mtime"] or 0)):
         same = a and f["sha256"] == a["sha256"]
         tags = ", ".join(json.loads(f["tags"] or "[]"))
-        out.append(f"<tr><td><b>{e(f['name'])}</b>{' <span class=ok>(this is the accepted one)</span>' if same else ''}"
+        tag = " <span class='badge ok'>the accepted one</span>" if same else ""
+        out.append(f"<tr><td><b>{e(f['name'])}</b>{tag}"
                    f"<div class='snip'>{e((f['first_line'] or '')[:160]) if f['first_line'] else ('online-only: listed, not read' if (f['fp_method'] or '').startswith('cloud') else '')}</div></td>"
                    f"<td class='path'>{e(f['root_kind'])}<br>{e(f['rel'])}</td><td class='small'>{e(logic.fmt_time(f['mtime']))}</td>"
                    f"<td>{e(f['words'] or '')}</td><td class='small'>{e(f['version_label'] or '')} {e(tags)}"
@@ -440,10 +1046,11 @@ def _blocker_list(sm):
 def issues_page(code, q, msg=None, err=None):
     b = _con.execute("SELECT * FROM books WHERE code=?", (code,)).fetchone()
     if not b:
-        return page("Not found", "<p>No such book.</p>")
+        return page("Not found", "<div class='empty'>No such book. <a href='/'>Back to Today</a></div>")
     cat, stat = (q.get("cat") or [""])[0], (q.get("status") or ["open-only"])[0]
     sm = clearance.summary(_con, code)
-    out = [f"<p><a href='/book/{e(code)}'>← {e(code)}</a></p><h1>{e(code)} · Finishing and source clearance</h1>"]
+    out = [f"<p class='crumb'><a href='/'>Today</a> › <a href='/book/{e(code)}'>{e(code)}</a> › Finishing and source clearance</p>"
+           f"<h1><span class='code'>{e(code)}</span>Finishing and source clearance</h1>"]
     out.append(f"<div class='card'><b class='{_vclass(sm)}'>{e(clearance.STATE_TEXT[sm['state']])}</b>"
                + _blocker_list(sm)
                + (f"<div class='warn small'>{len(sm['downgraded'])} imported physical request(s) were incomplete and are kept as online checks (marked below).</div>" if sm["downgraded"] else "")
@@ -582,7 +1189,7 @@ def physical_page(code):
                    f"<td class='small'>{e(r['src_locator'] or '')}</td><td>{e(r['question'])}</td><td class='snip'>{e((r['passage'] or '')[:200])}</td>"
                    f"<td class='small'>{e(r['digital_routes'])}</td></tr>")
     out.append("</table>")
-    return page("Physical lookups", "".join(out))
+    return page("Physical lookups", "".join(out), active="physical")
 
 
 def file_table(files):
@@ -614,7 +1221,7 @@ def flags_page():
     info = [f for f in fl if f["level"] != "warn"]
     return page("Flags", f"<h1>Flags</h1><p class='muted'>Things to look at. The program only points them out; it changes nothing.</p>"
                          f"<h2>To look at ({len(warn)})</h2>{flag_table(warn) if warn else '<p>None.</p>'}"
-                         f"<h2>For information ({len(info)})</h2>{flag_table(info) if info else '<p>None.</p>'}")
+                         f"<h2>For information ({len(info)})</h2>{flag_table(info) if info else '<p>None.</p>'}", active="flags")
 
 
 def decide_page(msg=None, err=None):
@@ -631,19 +1238,35 @@ def decide_page(msg=None, err=None):
                    f"Part <input name='unit' size='7' placeholder='C4, M, INT'> Version <input name='version' size='3'> "
                    f"<input name='note' placeholder='Note' size='20'> <button>Save</button> "
                    f"<button class='light' name='unit' value=''>Not a book part</button></form></div>")
-    return page("Needs a decision", "".join(out), msg, err)
+    return page("Needs a decision", "".join(out), msg, err, active="decide")
 
 
-def search_page(q):
-    out = [f"<h1>Search</h1><form method='get' action='/search'><input name='q' value='{e(q)}' size='50' autofocus placeholder='Words or a phrase from any draft, dossier or review'> <button>Search</button></form>"]
+def search_page(q, book=""):
+    book = (book or "").upper()
+    codes = [r[0] for r in _con.execute("SELECT code FROM books ORDER BY code")]
+    out = ["<h1>Search</h1><p class='lede'>Every word of every document the scan could read: drafts, dossiers, reviews, notes.</p>"
+           f"<form method='get' action='/search' class='filterbar'><input type='search' name='q' value='{e(q)}' size='50' autofocus "
+           "placeholder='Words or a phrase from any draft, dossier or review'><select name='book' aria-label='Book'><option value=''>All books</option>"
+           + "".join(f"<option {'selected' if c == book else ''}>{e(c)}</option>" for c in codes)
+           + "</select><button>Search</button></form>"]
     if q:
-        rows = logic.search(_con, q)
-        out.append(f"<p class='muted'>{len(rows)} result(s)</p><table><tr><th>File</th><th>Read as</th><th>Match</th></tr>")
+        rows = logic.search(_con, q, book=book or None)
+        out.append(f"<p class='muted'>{len(rows)} result(s){' (the first 60)' if len(rows) >= 60 else ''}</p>"
+                   "<div class='tablewrap'><table><tr><th>File</th><th>Book and part</th><th>Match</th></tr>")
         for r in rows:
             snip = e(r["snip"] or "").replace("[[", "<mark>").replace("]]", "</mark>")
-            out.append(f"<tr><td><b>{e(r['name'])}</b><div class='path'>{e(r['path'])}</div></td><td class='small'>{e(r['book'] or '')} {e(r['unit'] or '')}</td><td class='snip'>{snip}</td></tr>")
-        out.append("</table>")
-    return page("Search", "".join(out))
+            where = ""
+            if r["book"]:
+                where = f"<a href='/book/{e(r['book'])}'>{e(r['book'])}</a>"
+                if r["unit"] and r["role"] in ("chapter", "manuscript"):
+                    where += f" <a href='/book/{e(r['book'])}/{e(r['unit'])}'>{e(r['unit'])}</a>"
+                elif r["unit"]:
+                    where += f" {e(r['unit'])}"
+            out.append(f"<tr><td><b>{e(r['name'])}</b><div class='path'>{e(r['path'])}</div></td>"
+                       f"<td class='small' data-book='{e(r['book'] or '')}'>{where}<div class='tiny muted'>{e(r['role'] or '')}</div></td>"
+                       f"<td class='snip'>{snip}</td></tr>")
+        out.append("</table></div>")
+    return page("Search", "".join(out), active="search")
 
 
 def cleanup_page(msg=None):
@@ -653,32 +1276,103 @@ def cleanup_page(msg=None):
         out.append(f"<div class='card'>{e(c['text'])}<br><span class='small muted'>Status: {e(c['status'])} {e(c['decided_at'] or '')} {e(c['note'] or '')}</span><br>"
                    f"{form('cleanup', 'Mark done', light=True, item=c['id'], status='done by Jason')} "
                    f"{form('cleanup', 'Not needed', light=True, item=c['id'], status='not needed')}</div>")
-    return page("Cleanup list", "".join(out), msg)
+    return page("Cleanup list", "".join(out), msg, active="cleanup")
 
 
-def log_page():
-    rows = _con.execute("SELECT * FROM events ORDER BY id DESC LIMIT 300").fetchall()
-    out = ["<h1>History</h1><p>" + form("verify", "Verify the record (vault + database)") +
-           " <span class='small muted'>Checks every accepted file against its recorded fingerprint and restores missing ones from the backup mirror.</span></p><table><tr><th>When</th><th>Who</th><th>What</th><th>Target</th><th>Before → After</th><th>Note</th></tr>"]
+def log_page(q=None):
+    q = q or {}
+    words = ((q.get("q") or [""])[0] or "").strip()
+    book = ((q.get("book") or [""])[0] or "").upper()
+    sql, args = "SELECT * FROM events WHERE 1=1", []
+    if book:
+        sql += (" AND (target=? OR substr(target, 1, ?) IN (?, ?)"
+                " OR target IN (SELECT 'round ' || id FROM rounds WHERE code=?)"
+                " OR target IN (SELECT kind || ' ' || target || ' · ' || field FROM import_conflicts WHERE code=?)"
+                " OR target IN (SELECT name FROM files WHERE book=? OR folder_book=?))")
+        args += [book, len(book) + 1, book + " ", book + "-", book, book, book, book]
+    for w in words.split():
+        sql += " AND instr(lower(COALESCE(action,'') || ' ' || COALESCE(target,'') || ' ' || COALESCE(who,'') || ' ' || " \
+               "COALESCE(before,'') || ' ' || COALESCE(after,'') || ' ' || COALESCE(note,'')), ?) > 0"
+        args.append(w.lower())
+    rows = _con.execute(sql + " ORDER BY id DESC LIMIT 300", args).fetchall()
+    codes = [r[0] for r in _con.execute("SELECT code FROM books ORDER BY code")]
+    out = ["<h1>History</h1><p class='lede'>Every recorded action, newest first: yours, the program's and the AIs' receipts. "
+           "Nothing is ever removed from it.</p>"
+           f"<form method='get' action='/log' class='filterbar'><input type='search' name='q' value='{e(words)}' placeholder='Words, e.g. accepted, hold, Claude' aria-label='Filter history'>"
+           "<select name='book' aria-label='Book'><option value=''>All books</option>"
+           + "".join(f"<option {'selected' if c == book else ''}>{e(c)}</option>" for c in codes)
+           + "</select><button class='light'>Filter</button>" + ("<a class='small' href='/log'>Clear</a>" if words or book else "")
+           + f"<span class='small muted'>{len(rows)}{'+' if len(rows) == 300 else ''} shown</span></form><p>" + form("verify", "Verify the record (vault + database)", light=True, busy="Verifying…") +
+           " <span class='small muted'>Checks every accepted file against its recorded fingerprint and restores missing ones from the backup mirror.</span></p><div class='tablewrap'><table><tr><th>When</th><th>Who</th><th>What</th><th>Target</th><th>Before → After</th><th>Note</th></tr>"]
     for r in rows:
         out.append(f"<tr><td class='small'>{e(r['at'])}</td><td>{e(r['who'])}</td><td>{e(r['action'])}</td><td>{e(r['target'])}</td>"
                    f"<td class='small'>{e(r['before'] or '')}{' → ' if r['before'] or r['after'] else ''}{e(r['after'] or '')}</td><td class='small'>{e(r['note'] or '')}</td></tr>")
-    out.append("</table>")
-    return page("History", "".join(out))
+    out.append("</table></div>" if rows else "</table></div><div class='empty'>Nothing matches.</div>")
+    return page("History", "".join(out), active="log")
 
 
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(10)
+
+    def _session_ok(self):
+        """Whether the browser holds this dashboard's session cookie. The Cookie header is split by hand: browsers send
+        every cookie set for 127.0.0.1, whatever the port, and Python's cookie parser stops at the first one it cannot
+        read (another local program's "theme=dark mode" or JSON value), which would hide ours and lock Jason out."""
+        for part in ";".join(self.headers.get_all("Cookie", []) or []).split(";"):
+            name, sep, value = part.strip().partition("=")
+            if sep and name == "bcc_session" and _same(value.strip().strip('"'), SESSION):
+                return True
+        return False
+
+    def _body(self, limit):
+        lengths = self.headers.get_all('Content-Length', [])
+        if self.headers.get('Transfer-Encoding') or len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+            raise ValueError('One non-negative Content-Length is required.')
+        if len(lengths[0]) > 10 or int(lengths[0]) > limit:
+            raise ValueError('Request exceeds the supported size limit.')
+        n = int(lengths[0])
+        data = self.rfile.read(n)
+        if len(data) != n:
+            raise ValueError('Incomplete request body.')
+        return data
+
     def log_message(self, *a):
         pass
 
-    def send(self, body, code=200, ctype="text/html; charset=utf-8"):
-        data = body.encode("utf-8")
+    def handle(self):
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass                       # the browser stopped waiting (or closed the tab): nothing to report
+
+    def send(self, body, code=200, ctype="text/html; charset=utf-8", extra=None):
+        data = body if isinstance(body, bytes) else body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("X-Frame-Options", "DENY")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # Suppress cross-site referrers while retaining the origin on our own
+        # form submissions. no-referrer makes browser POST Origin be "null".
+        self.send_header("Referrer-Policy", "same-origin")
+        if ctype.startswith("text/html"):
+            self.send_header("Content-Security-Policy", CSP)
+        extra = dict(extra or {})
+        self.send_header("Cache-Control", extra.pop("Cache-Control", "no-store"))   # nothing is kept, except static files
+        for k, v in extra.items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
+
+    def send_static(self, name):
+        """The dashboard's own stylesheet, scripts and icon, from bookcc/static. Nothing else is served from disk."""
+        if name not in STATIC_FILES:                  # no path of any kind (Windows drive letters included) gets through
+            return self.send("Not found", 404, "text/plain")
+        ext, path = os.path.splitext(name)[1], os.path.join(STATIC, name)
+        with open(path, "rb") as fh:
+            return self.send(fh.read(), 200, STATIC_TYPES[ext], {"Cache-Control": "no-cache"})
 
     def redirect(self, to):
         self.send_response(303)
@@ -696,6 +1390,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(status)
             self.send_header("Content-Type", "application/octet-stream")
             self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + urllib.parse.quote(name))
+            self.send_header("Cache-Control", "no-store")           # an original manuscript is never kept by the browser
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
@@ -705,12 +1401,9 @@ class Handler(BaseHTTPRequestHandler):
     def receive_receipt(self):
         """A work receipt from an AI for its own assignment (the token from the assignment card is required). It is
         recorded and checked; it changes nothing else, and only Jason can accept the result."""
-        n = int(self.headers.get("Content-Length") or 0)
-        if n > 5 * 1024 * 1024:
-            return self.send_json(413, {"error": "A receipt is limited to 5 MB; send the output's fingerprint, not a large file."})
         try:
-            data = json.loads(self.rfile.read(n).decode("utf-8-sig"))   # Notepad and PowerShell may add a BOM
-        except (ValueError, UnicodeDecodeError):
+            data = json.loads(self._body(5 * 1024 * 1024).decode("utf-8-sig"))
+        except (ValueError, UnicodeDecodeError, OSError):
             return self.send_json(400, {"error": "The receipt must be JSON."})
         with LOCK:
             try:
@@ -734,6 +1427,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send("Refused: the Book Command Center answers only at 127.0.0.1.", 403, "text/plain")
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
+        if u.path.startswith("/static/"):
+            return self.send_static(urllib.parse.unquote(u.path[len("/static/"):]))
         if u.path == "/api" or u.path.startswith("/api/"):
             with LOCK:
                 try:
@@ -741,6 +1436,8 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception:
                     status, payload = 500, {"error": traceback.format_exc()[-1500:]}
             return self.send_json(status, payload)
+        if not self._session_ok():
+            return self.send(AUTH_PAGE, 401)
         msg, err = (q.get("msg") or [None])[0], (q.get("err") or [None])[0]
         parts = [urllib.parse.unquote(p) for p in u.path.strip("/").split("/") if p]
         try:
@@ -755,6 +1452,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(physical_page((q.get("code") or [""])[0]))
                 if parts[0] == "book" and len(parts) == 3:
                     return self.send(unit_page(parts[1], parts[2], msg, err))
+                if parts[0] == "work" and len(parts) == 1:
+                    return self.send(work_page(q, msg, err))
+                if parts[0] == "assignment" and len(parts) == 2 and parts[1].isdigit():
+                    return self.send(assignment_page(int(parts[1]), msg, err))
+                if parts[0] == "receipt" and len(parts) == 2 and parts[1].isdigit():
+                    return self.send(receipt_page(int(parts[1]), q, msg, err))
+                if parts[0] == "help" and len(parts) == 1:
+                    return self.send(help_page())
+                if parts[0] == "system" and len(parts) == 1:
+                    return self.send(system_page(msg, err, check=(q.get("check") or [""])[0] == "1"))
                 if parts[0] == "flags":
                     return self.send(flags_page())
                 if parts[0] == "folders":
@@ -764,25 +1471,56 @@ class Handler(BaseHTTPRequestHandler):
                 if parts[0] == "decide":
                     return self.send(decide_page(msg, err))
                 if parts[0] == "search":
-                    return self.send(search_page((q.get("q") or [""])[0]))
+                    return self.send(search_page((q.get("q") or [""])[0], (q.get("book") or [""])[0]))
                 if parts[0] == "cleanup":
                     return self.send(cleanup_page(msg))
                 if parts[0] == "log":
-                    return self.send(log_page())
+                    return self.send(log_page(q))
         except Exception:
-            return self.send(page("Error", f"<pre>{e(traceback.format_exc())}</pre>"), 500)
-        self.send(page("Not found", "<p>Not found.</p>"), 404)
+            return self.send(page("Something went wrong",
+                                  "<h1>Something went wrong</h1><div class='msg err'>This page could not be shown. Nothing was changed.</div>"
+                                  "<p>Try again, or go back to <a href='/'>Today</a>. If it keeps happening, the details below are what "
+                                  "Claude or GPT need to fix it.</p>"
+                                  f"<details><summary>Details for a fix</summary><pre>{e(traceback.format_exc())}</pre></details>"), 500)
+        self.send(page("Not found", "<h1>Not found</h1><div class='empty'>There is no page at this address. "
+                                    "<a href='/'>Back to Today</a></div>"), 404)
 
     def do_POST(self):
+        global BOOTSTRAP
         if not self._host_ok():
             return self.send("Refused: the Book Command Center answers only at 127.0.0.1.", 403, "text/plain")
+        origin = self.headers.get('Origin')
+        if origin and origin not in (f"http://127.0.0.1:{_cfg.get('port',8765)}", f"http://localhost:{_cfg.get('port',8765)}"):
+            return self.send('Request origin refused.', 403, 'text/plain')
+        if self.path == '/session':
+            try:
+                form = urllib.parse.parse_qs(self._body(4096).decode('utf-8'), max_num_fields=5)
+                key = (form.get('key') or [''])[0]
+            except (ValueError, OSError):
+                return self.send('Invalid login request.', 400, 'text/plain')
+            with LOCK:
+                if _same(key, BOOTSTRAP):
+                    BOOTSTRAP = ''                      # the launcher's own link signs in once
+                elif not _take_login_key(key):
+                    return self.send('This sign-in link was already used or has expired. Double-click Start Book Command Center '
+                                     'again: it signs this browser in to the dashboard that is running.', 403, 'text/plain')
+            self.send_response(303)
+            self.send_header('Set-Cookie', f'bcc_session={SESSION}; HttpOnly; SameSite=Strict; Path=/')
+            self.send_header('Location', '/')
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            return
         if self.path.split("?", 1)[0] == "/api/receipts":
             return self.receive_receipt()
         if self.path.startswith("/api"):
             return self.send_json(405, {"error": "The AI interface is read-only. Changes are made by Jason in the dashboard. "
                                                  "The one exception is POST /api/receipts: a work receipt for your own assignment."})
-        n = int(self.headers.get("Content-Length") or 0)
-        f = {k: v[-1] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode("utf-8"), keep_blank_values=True).items()}
+        if not self._session_ok():
+            return self.send('Open the dashboard using the launcher link first.', 403, 'text/plain')
+        try:
+            f = {k: v[-1] for k, v in urllib.parse.parse_qs(self._body(5 * 1024 * 1024).decode('utf-8'), keep_blank_values=True, max_num_fields=200).items()}
+        except (ValueError, UnicodeDecodeError, OSError):
+            return self.send('Invalid or oversized request.', 400, 'text/plain')
         if f.get("token") != TOKEN:
             return self.send("Refused: this form did not come from the Book Command Center page.", 403, "text/plain")
         back = self.headers.get("Referer") or "/"
@@ -830,6 +1568,9 @@ class Handler(BaseHTTPRequestHandler):
                     r = logic.run_check(_con, _cfg, f["code"])
                     m = f"Publishing Checker: {r['result']}" + (f" (report: {r.get('report')})" if r.get("report") else "")
                     return self.redirect(_with(back, msg=m, err=r.get("message") or ("; ".join(r["problems"]) or None)))
+                if act == "backup":
+                    path = logic.backup(_con, _cfg, "manual")
+                    return self.redirect(_with(back, msg=f"Backed up: {path}"))
                 if act == "verify":
                     r = logic.verify(_con, _cfg)
                     m = (f"Verified {r['ok']} of {r['accepted']} accepted files; database {r['database']}."
@@ -935,7 +1676,11 @@ class Handler(BaseHTTPRequestHandler):
                     m = {"assigned": f"A{r['id']} assigned.", "repeat": f"A{r['id']} assigned as a deliberate repeat."}.get(r["outcome"])
                     if m and r.get("warning"):
                         m += " " + r["warning"] + " (the assignment card shows it)."
-                    return self.redirect(_with(back, msg=m, err=None if m else r["why"]))
+                    if m:                                     # straight to it: the prompt is ready to copy there
+                        return self.redirect(_with(f"/assignment/{r['id']}", msg=m))
+                    if r["outcome"] == "reused":              # the earlier, complete result is the answer
+                        return self.redirect(_with(f"/receipt/{r['receipt']}", msg=r["why"]))
+                    return self.redirect(_with(f"/assignment/{r['id']}", err=r["why"]))
                 if act == "assign_withdraw":
                     assign.withdraw(_con, int(f["assignment"]), "withdrawn in the dashboard", who="Jason (dashboard)", cfg=_cfg)
                     return self.redirect(_with(back, msg="Assignment withdrawn."))
@@ -979,18 +1724,60 @@ _con = None
 _cfg = None
 
 
+class BoundedHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 16
+
+    def __init__(self, *args, **kwargs):
+        self.slots = threading.BoundedSemaphore(8)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+
 def serve(con, cfg, open_browser=True):
-    global _con, _cfg
+    global _con, _cfg, BOOTSTRAP, SESSION, TOKEN
+    BOOTSTRAP, SESSION, TOKEN = secrets.token_urlsafe(32), secrets.token_urlsafe(32), secrets.token_hex(16)
     _con, _cfg = con, cfg
     api.CFG = cfg
     port = int(cfg.get("port", 8765))
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    url = f"http://127.0.0.1:{port}/"
+    class Server(BoundedHTTPServer):
+        # On Windows, address reuse would let a second program listen on a port already in use; refuse instead
+        allow_reuse_address = os.name != "nt"
+
+    try:
+        httpd = Server(("127.0.0.1", port), Handler)
+    except OSError as ex:
+        print(f"The dashboard could not start on port {port} ({ex}).")
+        print('Another program may be using it. Close it, or set "port" in config.json to another number (for example 8766).')
+        return 1
+    _cfg = dict(cfg, port=httpd.server_port)
+    api.CFG = _cfg
+    url = f"http://127.0.0.1:{httpd.server_port}/#{BOOTSTRAP}"
     print(f"Book Command Center is running at {url}")
     print("Leave this window open while you use it. Close it to stop.")
+    print("That link signs a browser in once. If you close the browser, double-click Start Book Command Center again:")
+    print("it opens the dashboard in your browser without starting a second copy.")
     if open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        httpd.server_close()
+    return 0

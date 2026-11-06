@@ -68,6 +68,7 @@ class CatalogTests(unittest.TestCase):
         web._con, web._cfg = cls.con, dict(cls.cfg, port=cls.port)
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
         cls.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # never through a system proxy
+        cls.http.addheaders = [('Cookie', 'bcc_session=' + web.SESSION)]
 
     @classmethod
     def tearDownClass(cls):
@@ -472,6 +473,13 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(self.con.execute("SELECT state FROM handoffs WHERE packet_id=?", (r["packet_id"],)).fetchone()[0], "current")
         self.assertEqual(scan(self.con, self.cfg)["roots_missing"], [])
 
+
+
+def setUpModule():
+    """Skipped, with a reason, on a clean checkout: these tests were written against the author's private catalog files."""
+    from tests._private import HAVE_PILOT, HAVE_SEED, REASON
+    if not (HAVE_SEED and HAVE_PILOT):
+        raise unittest.SkipTest(REASON)
 
 if __name__ == "__main__":
     unittest.main()

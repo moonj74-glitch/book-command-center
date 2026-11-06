@@ -69,10 +69,10 @@ CREATE TABLE IF NOT EXISTS rounds (
   parts TEXT, manuscript_sha_source TEXT, manuscript_link TEXT);
 CREATE TABLE IF NOT EXISTS reviews (
   id INTEGER PRIMARY KEY, round_id INTEGER, reviewer TEXT, file_name TEXT, file_sha TEXT, scope TEXT,
-  coverage TEXT, received TEXT, note TEXT, parts_covered TEXT, review_key TEXT UNIQUE);
+  coverage TEXT, received TEXT, note TEXT, parts_covered TEXT, review_key TEXT, UNIQUE(round_id, review_key));
 CREATE TABLE IF NOT EXISTS observations (
   id INTEGER PRIMARY KEY, issue_id TEXT, reviewer TEXT, observation TEXT, review_locator TEXT, remedy TEXT,
-  review_file TEXT, obs_key TEXT UNIQUE, added TEXT, review_key TEXT);
+  review_file TEXT, obs_key TEXT, added TEXT, review_key TEXT, UNIQUE(issue_id, obs_key));
 CREATE TABLE IF NOT EXISTS import_conflicts (
   id INTEGER PRIMARY KEY, code TEXT, kind TEXT, target TEXT, field TEXT, existing TEXT, incoming TEXT,
   found_at TEXT, status TEXT DEFAULT 'open', decided_at TEXT, reason TEXT);
@@ -148,10 +148,19 @@ def load_config(app_dir: Path | None = None) -> dict:
     return cfg
 
 
+class BCCConnection(sqlite3.Connection):
+    """Retain the trusted configuration separately from imported database rows."""
+
+
 def connect(cfg: dict) -> sqlite3.Connection:
     data = Path(cfg["_data"])
-    data.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(data / "bookcc.db"), check_same_thread=False)
+    try:
+        data.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(data / "bookcc.db"), check_same_thread=False, factory=BCCConnection)
+    except (sqlite3.OperationalError, OSError) as ex:
+        raise RuntimeError(f"Book Command Center could not open its database at {data / 'bookcc.db'}. "
+                           "Check that the data folder is available and writable; no new empty library was substituted.") from ex
+    con.bcc_config = cfg
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
@@ -205,6 +214,36 @@ def _migrate(con) -> None:
     if "text_ver" not in fcols:           # 0.4: which text extractor read it (0.3.x text is extractor version 1)
         con.execute("ALTER TABLE files ADD COLUMN text_ver INTEGER")
         con.execute("UPDATE files SET text_ver=1")
+    for table, old, constraint in (
+        ('reviews', 'review_key TEXT UNIQUE', 'UNIQUE(round_id, review_key)'),
+        ('observations', 'obs_key TEXT UNIQUE', 'UNIQUE(issue_id, obs_key)'),
+    ):
+        sql = con.execute("SELECT sql FROM sqlite_master WHERE name=?", (table,)).fetchone()[0]
+        if old in sql:
+            columns = ','.join('"' + r[1] + '"' for r in con.execute(f'PRAGMA table_info({table})'))
+            replacement = sql.replace(old, old.replace(' UNIQUE', ''))
+            replacement = replacement.rsplit(')', 1)[0] + ', ' + constraint + ')'
+            con.execute(f'ALTER TABLE {table} RENAME TO {table}_scope_upgrade')
+            con.execute(replacement)
+            con.execute(f'INSERT INTO {table} ({columns}) SELECT {columns} FROM {table}_scope_upgrade')
+            con.execute(f'DROP TABLE {table}_scope_upgrade')
+    conflict_cols = {r[1] for r in con.execute('PRAGMA table_info(import_conflicts)')}
+    if 'target_id' not in conflict_cols:
+        con.execute('ALTER TABLE import_conflicts ADD COLUMN target_id INTEGER')
+    # Old versions allowed repeated manual rounds with the same derived key.
+    # Keep every row and its foreign-key identity; disambiguate only the key.
+    seen = set()
+    for row in con.execute('SELECT id,code,round_key FROM rounds WHERE round_key IS NOT NULL ORDER BY id').fetchall():
+        rid, code, key = row
+        if (code, key) in seen:
+            suffix, candidate = 1, f'{key}:legacy:{rid}'
+            while con.execute('SELECT 1 FROM rounds WHERE code=? AND round_key=?', (code, candidate)).fetchone():
+                suffix += 1
+                candidate = f'{key}:legacy:{rid}:{suffix}'
+            con.execute('UPDATE rounds SET round_key=? WHERE id=?', (candidate, rid))
+            key = candidate
+        seen.add((code, key))
+    con.execute('CREATE UNIQUE INDEX IF NOT EXISTS rounds_scoped_key ON rounds(code, round_key)')
     cols = {r[1] for r in con.execute("PRAGMA table_info(accepted)")}
     for col, typ in (("src_mtime", "REAL"), ("decision_source", "TEXT"), ("scope", "TEXT")):
         if col not in cols:
@@ -224,6 +263,62 @@ def ensure_fts(con) -> None:
     except sqlite3.OperationalError:
         con.execute("CREATE TABLE file_text (path TEXT, name TEXT, body TEXT)")
     con.commit()
+
+
+RUNNING_LOCK = "running.lock"
+
+
+def install_id(data_dir) -> str:
+    """A short fingerprint of this install's data folder (not the path itself), so a start can tell whether the
+    Book Command Center answering its port is this same install or another copy using the same port."""
+    import hashlib
+    return hashlib.sha256(os.path.normcase(os.path.abspath(str(data_dir))).encode("utf-8")).hexdigest()[:16]
+
+
+def running_lock(data_dir):
+    """While Book Command Center runs (scanning or serving), it holds a lock on data\\running.lock, so a second start,
+    a second scan or the installer can tell, even before the dashboard answers or while it is busy. Returns the open
+    file (keep it open: the lock ends when it is closed or the program ends), or None if another copy holds it."""
+    path = Path(data_dir) / RUNNING_LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def release_running_lock(f):
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    f.close()
+
+
+def is_running(data_dir) -> bool:
+    """True if another copy holds the running lock (checked by taking and releasing it)."""
+    if not (Path(data_dir) / RUNNING_LOCK).exists():
+        return False
+    f = running_lock(data_dir)
+    if f is None:
+        return True
+    release_running_lock(f)
+    return False
 
 
 def revision(con) -> int:

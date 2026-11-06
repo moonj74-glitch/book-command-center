@@ -44,6 +44,7 @@ class Env:
         web._con, web._cfg = self.con, dict(self.cfg, port=self.port)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.http.addheaders = [('Cookie', 'bcc_session=' + web.SESSION)]
 
     def close(self):
         self.srv.shutdown()
@@ -299,7 +300,9 @@ class Equivalence(unittest.TestCase):
 
 def assign_card(env, ai, task="review", **kw):
     r = __import__("bookcc.assign", fromlist=["assign"]).create(env.con, "MOC", task, ai, kw.pop("prompt", f"Review MOC ({ai})."), **kw)
-    return dict(env.jget(f"/api/assignment/{r['id']}")[1], _outcome=r)
+    # Simulate the operator giving the assigned reviewer its private card. The general read API is redacted.
+    from bookcc import assign
+    return dict(assign.card(env.con, r['id']), _outcome=r)
 
 
 class AssignmentsAndReceipts(unittest.TestCase):
@@ -560,7 +563,7 @@ class PacketsAndCloudReceipts(unittest.TestCase):
         from bookcc import assign
         env = self.env
         a = assign.create(env.con, "MOC", "review", "Meta", "Review MOC.")
-        card = env.jget(f"/api/assignment/{a['id']}")[1]
+        card = assign.card(env.con, a['id'])  # operator-provided private card
         ms = next(i for i in card["inputs"] if i["need"] == "manuscript")
         p1 = env.jget(f"/api/read/{ms['ref']}?max_chars=600")[1]
         st, r = env.post_json("/api/receipts", receipt(card, [{"ref": ms["ref"], "text_sha256": p1["text_sha256"]}]))
@@ -625,6 +628,13 @@ class GenuineLongPathOnWindows(unittest.TestCase):
         finally:
             env.close()
 
+
+
+def setUpModule():
+    """Skipped, with a reason, on a clean checkout: these tests were written against the author's private catalog files."""
+    from tests._private import HAVE_PILOT, HAVE_SEED, REASON
+    if not (HAVE_SEED and HAVE_PILOT):
+        raise unittest.SkipTest(REASON)
 
 if __name__ == "__main__":
     unittest.main()
