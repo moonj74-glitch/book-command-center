@@ -69,6 +69,7 @@ class EndToEnd(unittest.TestCase):
         (self.checker / "publishing_checker" / "__init__.py").write_text("", encoding="utf-8")
         self.cfg["publishing_checker_dir"] = str(self.checker)
         self.con = db.connect(self.cfg)
+        self.addCleanup(self.con.close)                     # before the folder is removed (Windows)
         self.con.execute("INSERT INTO books(code,title) VALUES('TST','Synthetic book')")
         import hashlib
         ms = Path(self.cfg["_data"]) / "vault" / "TST" / "m.txt"
@@ -169,6 +170,7 @@ class CleanCheckout(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.cfg = {"_data": str(Path(self.tmp.name) / "data")}
         self.con = db.connect(self.cfg)
+        self.addCleanup(self.con.close)                     # before the folder is removed (Windows)
         self.missing = Path(self.tmp.name) / "nope" / "books.json"
 
     def test_seed_without_the_file_starts_with_an_empty_catalog_and_says_so(self):

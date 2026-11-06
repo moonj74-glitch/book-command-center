@@ -28,6 +28,7 @@ class ReportSaving(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.cfg = {"_data": str(self.root / "data")}
         self.con = db.connect(self.cfg)
+        self.addCleanup(self.con.close)                     # before the folder is removed (Windows)
         self.con.execute("INSERT INTO books(code,title) VALUES('TST','Synthetic book')")
         book = b"Chapter 1\n\nThe ferry was late again.\n"
         ms = Path(self.cfg["_data"]) / "vault" / "TST" / "m.txt"

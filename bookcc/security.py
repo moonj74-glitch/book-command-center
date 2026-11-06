@@ -68,7 +68,9 @@ def is_within(path, root) -> bool:
 
 def contained(root, path):
     root, path = local_path(root), local_path(path)
-    if not is_within(path, root):
+    # (0.4.6) one folder can be spelled two ways on Windows: C:\Users\RUNNER~1\... (its short 8.3 name) and its long
+    # name. local_path has refused links and junctions on both, so their real spellings may be compared as well.
+    if not is_within(path, root) and not is_within(Path(os.path.realpath(path)), Path(os.path.realpath(root))):
         raise ValueError('The file is outside its authorized folder.')
     return path
 

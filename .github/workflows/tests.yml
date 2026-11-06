@@ -27,3 +27,12 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Test suite
         run: python -m unittest discover -s tests -t . -v
+      - name: The launchers' Python finder in Windows' own cmd
+        if: always() && runner.os == 'Windows'
+        shell: cmd
+        run: |
+          where py & where python
+          py -3 -c "import sys; print('py -3 runs', sys.version)"
+          python -c "import sys; print('python runs', sys.version)"
+          call bookcc\find_python.cmd
+          echo finder exit=%errorlevel% PYEXE=[%PYEXE%] PYARGS=[%PYARGS%]

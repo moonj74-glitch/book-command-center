@@ -170,136 +170,139 @@ def main(argv=None) -> int:
         print(f"Restored. The database you had before was kept at: {kept}")
         return 0
     con = connect(cfg)
-    api.CFG = cfg
-    n = 0 if cmd == "api" and con.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone() else seed(con)
-    if n:
-        print(f"First run: imported {n} books from the Book Catalog (stages marked 'imported, unconfirmed').")
-    from . import seed as _seed
-    if _seed.seed_missing():
-        print("Note: " + _seed.SEED_MISSING_NOTE.format(path=_seed.seed_path()))
-    elif meta_get(con, "seed_problem"):
-        print("Note: " + meta_get(con, "seed_problem") + " The program started with your record unchanged.")
-    if cmd in ("start", "scan", "folders"):
-        r = access.folder_check(con, cfg)
-        print(f"Folder check (read-only): {r['found']} registered folders found, {len(r['not_found'])} not found, "
-              f"{r['proposals']} new suggestion(s) waiting in the dashboard (Folders).")
-        if cmd == "folders":
-            for x in r["not_found"]:
-                print("  Not found:", x)
-            for p in access.open_proposals(con):
-                print(f"  Suggestion: {p['code']} <- {p['root_kind']}: {p['rel']} ({p['strength']}: {p['reason']})")
-            nf = [b["code"] for b in con.execute("SELECT code FROM books") if access.folder_state(con, b["code"])["state"] == "no folder registered"]
-            if nf:
-                print("  No folder registered:", ", ".join(nf))
+    try:
+        api.CFG = cfg
+        n = 0 if cmd == "api" and con.execute("SELECT 1 FROM meta WHERE key='seeded'").fetchone() else seed(con)
+        if n:
+            print(f"First run: imported {n} books from the Book Catalog (stages marked 'imported, unconfirmed').")
+        from . import seed as _seed
+        if _seed.seed_missing():
+            print("Note: " + _seed.SEED_MISSING_NOTE.format(path=_seed.seed_path()))
+        elif meta_get(con, "seed_problem"):
+            print("Note: " + meta_get(con, "seed_problem") + " The program started with your record unchanged.")
+        if cmd in ("start", "scan", "folders"):
+            r = access.folder_check(con, cfg)
+            print(f"Folder check (read-only): {r['found']} registered folders found, {len(r['not_found'])} not found, "
+                  f"{r['proposals']} new suggestion(s) waiting in the dashboard (Folders).")
+            if cmd == "folders":
+                for x in r["not_found"]:
+                    print("  Not found:", x)
+                for p in access.open_proposals(con):
+                    print(f"  Suggestion: {p['code']} <- {p['root_kind']}: {p['rel']} ({p['strength']}: {p['reason']})")
+                nf = [b["code"] for b in con.execute("SELECT code FROM books") if access.folder_state(con, b["code"])["state"] == "no folder registered"]
+                if nf:
+                    print("  No folder registered:", ", ".join(nf))
+                return 0
+        if cmd == "api":
+            status, payload = api.handle(con, argv[1] if len(argv) > 1 else "/api")
+            if isinstance(payload, tuple):
+                print(json.dumps({"error": "Originals are served by the dashboard (/api/file/ID/original) or in handoff packets."}))
+                return 2
+            sys.stdout.reconfigure(encoding="utf-8")
+            print(json.dumps(payload, ensure_ascii=False, indent=1, default=str))
+            return 0 if status == 200 else 1
+        if cmd == "handoff":
+            args = [a for a in argv[1:] if a != "--fresh"]
+            if not args:
+                print("Usage: handoff CODE [review|finishing|research|drafting] [--fresh]")
+                return 2
+            r = handoff.create(con, cfg, args[0].upper(), args[1] if len(args) > 1 else "review", who="Jason (command line)",
+                               force="--fresh" in argv)
+            print(("Reused (nothing has changed): " if r.get("reused") else "") + f"{r['packet_id']} at {r['path']}\n{r['summary']['text']}")
+            for u in r["summary"]["unavailable"]:
+                print("  Not included:", u)
             return 0
-    if cmd == "api":
-        status, payload = api.handle(con, argv[1] if len(argv) > 1 else "/api")
-        if isinstance(payload, tuple):
-            print(json.dumps({"error": "Originals are served by the dashboard (/api/file/ID/original) or in handoff packets."}))
-            return 2
-        sys.stdout.reconfigure(encoding="utf-8")
-        print(json.dumps(payload, ensure_ascii=False, indent=1, default=str))
-        return 0 if status == 200 else 1
-    if cmd == "handoff":
-        args = [a for a in argv[1:] if a != "--fresh"]
-        if not args:
-            print("Usage: handoff CODE [review|finishing|research|drafting] [--fresh]")
-            return 2
-        r = handoff.create(con, cfg, args[0].upper(), args[1] if len(args) > 1 else "review", who="Jason (command line)",
-                           force="--fresh" in argv)
-        print(("Reused (nothing has changed): " if r.get("reused") else "") + f"{r['packet_id']} at {r['path']}\n{r['summary']['text']}")
-        for u in r["summary"]["unavailable"]:
-            print("  Not included:", u)
-        return 0
-    if cmd == "assign":
-        opts, pos, i = {}, [], 1
-        while i < len(argv):
-            if argv[i] in ("--scope", "--round", "--purpose"):
-                opts[argv[i][2:]] = argv[i + 1] if i + 1 < len(argv) else ""
-                i += 2
-            else:
-                pos.append(argv[i])
-                i += 1
-        if len(pos) < 4 or not os.path.isfile(pos[3]):
-            print("Usage: assign CODE TASK AI PROMPT_FILE [--scope C3,C4] [--round N] [--purpose TEXT] [--repeat]")
-            return 2
-        with open(pos[3], encoding="utf-8-sig") as fh:
-            prompt = fh.read()
-        r = assign.create(con, pos[0], pos[1], pos[2], prompt, scope=opts.get("scope"), purpose=opts.get("purpose"),
-                          round_id=opts.get("round"), repeat="--repeat" in argv, workflow_rules=cfg.get("workflow_rules"),
-                          who="Jason (command line)")
-        print(f"A{r['id']}: {r['outcome']}" + (f". {r['why']}" if r.get("why") else "")
-              + (f"\n  {r['warning']}" if r.get("warning") else ""))
-        return 0
-    if cmd == "card":
-        sys.stdout.reconfigure(encoding="utf-8")
-        print(json.dumps(assign.card(con, int(argv[1])), ensure_ascii=False, indent=1))
-        return 0
-    if cmd == "receipt":
-        if len(argv) < 2:
-            print("Usage: receipt FILE.json")
-            return 2
-        with open(argv[1], encoding="utf-8-sig") as fh:
-            data = json.load(fh)
-        try:
-            r = assign.submit(con, data, via="command line")
-        except (PermissionError, LookupError, ValueError) as ex:
-            con.rollback()
-            print(f"Not recorded: {ex}")
-            return 1
-        print(f"R{r['receipt']}: {r['state']}" + ("" if r["created"] else " (already recorded)"))
-        for x in r["validation"].get("problems", []):
-            print("  Problem:", x)
-        return 0 if r["state"] == "validated" else 1
-    if cmd == "receipts-import":
-        r = assign.import_receipts(con, cfg, who="Jason (command line)")
-        print(f"{len(r['recorded'])} receipt(s) recorded, {len(r['not_recorded'])} not recorded ({r['folder']})")
-        for x in r["recorded"]:
-            print(f"  R{x['receipt']}: {x['state']}  ({x['file']})")
-        for x in r["not_recorded"]:
-            print(f"  Not recorded: {x['file']}: {x['why']}")
-        return 0
-    if cmd in ("start", "scan"):
-        logic.backup(con, cfg, "before-scan")
-        print("Scanning book folders (read-only)...")
-        s = scan(con, cfg, progress=lambda k: print(f"  {k} files..."))
-        print(f"Done: {s['seen']} files, {s['new']} new, {s['changed']} changed, {s['missing']} gone, "
-              f"{s['cloud_only']} online-only (listed, not downloaded).")
-        for f in s["folders_missing"]:
-            print(f"  Folder not found: {f}")
-        for f in s["unreadable"]:
-            print(f"  Could not be read (skipped; its last known record is kept): {f}")
-        for r in s["roots_missing"]:
-            print(f"  WARNING: the {r} folder itself was not found. Is it installed and running?")
-        n_out = 0 if s["roots_missing"] else handoff.sweep(con, cfg)
-        if n_out:
-            print(f"  {n_out} handoff packet(s) are now out of date (marked in the program and in their folders).")
-        if cmd == "scan":
+        if cmd == "assign":
+            opts, pos, i = {}, [], 1
+            while i < len(argv):
+                if argv[i] in ("--scope", "--round", "--purpose"):
+                    opts[argv[i][2:]] = argv[i + 1] if i + 1 < len(argv) else ""
+                    i += 2
+                else:
+                    pos.append(argv[i])
+                    i += 1
+            if len(pos) < 4 or not os.path.isfile(pos[3]):
+                print("Usage: assign CODE TASK AI PROMPT_FILE [--scope C3,C4] [--round N] [--purpose TEXT] [--repeat]")
+                return 2
+            with open(pos[3], encoding="utf-8-sig") as fh:
+                prompt = fh.read()
+            r = assign.create(con, pos[0], pos[1], pos[2], prompt, scope=opts.get("scope"), purpose=opts.get("purpose"),
+                              round_id=opts.get("round"), repeat="--repeat" in argv, workflow_rules=cfg.get("workflow_rules"),
+                              who="Jason (command line)")
+            print(f"A{r['id']}: {r['outcome']}" + (f". {r['why']}" if r.get("why") else "")
+                  + (f"\n  {r['warning']}" if r.get("warning") else ""))
             return 0
-    if cmd in ("start", "serve"):
-        from .web import serve
-        return serve(con, cfg) or 0
-    if cmd == "export":
-        r = logic.export(con, cfg)
-        print(f"Exported revision {r['revision']} to {r['dir']}")
-        return 0
-    if cmd == "backup":
-        print("Backup written:", logic.backup(con, cfg, "manual"))
-        return 0
-    if cmd == "verify":
-        r = logic.verify(con, cfg)
-        print(f"Database: {r['database']}. Accepted files verified: {r['ok']} of {r['accepted']}.")
-        for x in r["restored_from_mirror"]:
-            print("  Restored from backup mirror:", x)
-        for x in r["problems"]:
-            print("  PROBLEM:", x)
-        return 0 if not r["problems"] else 1
-    if cmd == "status":
-        for b in con.execute("SELECT * FROM books ORDER BY code"):
-            units = logic.book_units(con, b["code"])
-            fl = [f for f in logic.flags(con, b["code"]) if f["level"] == "warn"]
-            fs = access.folder_state(con, b["code"])["state"]
-            print(f"{b['code']:11} {b['title'][:36]:36} {fs:28} parts:{len(units):3} accepted:{sum(1 for u in units if u['accepted']):3} flags:{len(fl)}")
-        return 0
-    print(__doc__)
-    return 2
+        if cmd == "card":
+            sys.stdout.reconfigure(encoding="utf-8")
+            print(json.dumps(assign.card(con, int(argv[1])), ensure_ascii=False, indent=1))
+            return 0
+        if cmd == "receipt":
+            if len(argv) < 2:
+                print("Usage: receipt FILE.json")
+                return 2
+            with open(argv[1], encoding="utf-8-sig") as fh:
+                data = json.load(fh)
+            try:
+                r = assign.submit(con, data, via="command line")
+            except (PermissionError, LookupError, ValueError) as ex:
+                con.rollback()
+                print(f"Not recorded: {ex}")
+                return 1
+            print(f"R{r['receipt']}: {r['state']}" + ("" if r["created"] else " (already recorded)"))
+            for x in r["validation"].get("problems", []):
+                print("  Problem:", x)
+            return 0 if r["state"] == "validated" else 1
+        if cmd == "receipts-import":
+            r = assign.import_receipts(con, cfg, who="Jason (command line)")
+            print(f"{len(r['recorded'])} receipt(s) recorded, {len(r['not_recorded'])} not recorded ({r['folder']})")
+            for x in r["recorded"]:
+                print(f"  R{x['receipt']}: {x['state']}  ({x['file']})")
+            for x in r["not_recorded"]:
+                print(f"  Not recorded: {x['file']}: {x['why']}")
+            return 0
+        if cmd in ("start", "scan"):
+            logic.backup(con, cfg, "before-scan")
+            print("Scanning book folders (read-only)...")
+            s = scan(con, cfg, progress=lambda k: print(f"  {k} files..."))
+            print(f"Done: {s['seen']} files, {s['new']} new, {s['changed']} changed, {s['missing']} gone, "
+                  f"{s['cloud_only']} online-only (listed, not downloaded).")
+            for f in s["folders_missing"]:
+                print(f"  Folder not found: {f}")
+            for f in s["unreadable"]:
+                print(f"  Could not be read (skipped; its last known record is kept): {f}")
+            for r in s["roots_missing"]:
+                print(f"  WARNING: the {r} folder itself was not found. Is it installed and running?")
+            n_out = 0 if s["roots_missing"] else handoff.sweep(con, cfg)
+            if n_out:
+                print(f"  {n_out} handoff packet(s) are now out of date (marked in the program and in their folders).")
+            if cmd == "scan":
+                return 0
+        if cmd in ("start", "serve"):
+            from .web import serve
+            return serve(con, cfg) or 0
+        if cmd == "export":
+            r = logic.export(con, cfg)
+            print(f"Exported revision {r['revision']} to {r['dir']}")
+            return 0
+        if cmd == "backup":
+            print("Backup written:", logic.backup(con, cfg, "manual"))
+            return 0
+        if cmd == "verify":
+            r = logic.verify(con, cfg)
+            print(f"Database: {r['database']}. Accepted files verified: {r['ok']} of {r['accepted']}.")
+            for x in r["restored_from_mirror"]:
+                print("  Restored from backup mirror:", x)
+            for x in r["problems"]:
+                print("  PROBLEM:", x)
+            return 0 if not r["problems"] else 1
+        if cmd == "status":
+            for b in con.execute("SELECT * FROM books ORDER BY code"):
+                units = logic.book_units(con, b["code"])
+                fl = [f for f in logic.flags(con, b["code"]) if f["level"] == "warn"]
+                fs = access.folder_state(con, b["code"])["state"]
+                print(f"{b['code']:11} {b['title'][:36]:36} {fs:28} parts:{len(units):3} accepted:{sum(1 for u in units if u['accepted']):3} flags:{len(fl)}")
+            return 0
+        print(__doc__)
+        return 2
+    finally:
+        con.close()                                          # (0.4.6) Windows can't remove an open database file
