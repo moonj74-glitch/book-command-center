@@ -121,8 +121,9 @@ class SyntheticInstall(unittest.TestCase):
         web.write_text(web.read_text(encoding="utf-8") + "\nraise RuntimeError('a broken release')\n", encoding="utf-8")
         code, out = self.run_installer(t, broken, "--skip-tests")
         self.assertNotEqual(code, 0, out)
-        self.assertEqual(install.version_of(t), "0.4.4")
-        self.assertEqual({rel: sha(t / rel) for rel in install.app_files(t)}, program)   # every program file as it was
+        self.assertIn("Restored. The previous version (0.4.4) is in place.", out)
+        self.assertEqual(install.version_of(t), "0.4.4", out)
+        self.assertEqual({rel: sha(t / rel) for rel in install.app_files(t)}, program, out)   # every program file as it was
         self.assertEqual(self.record(t), before)
         self.assertTrue(self.vault_ok(t))
 
