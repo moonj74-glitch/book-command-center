@@ -492,7 +492,8 @@ def _run_check(target: Path, expect: str, before: dict) -> dict:
 
 def _run_tests(target: Path) -> dict:
     p = subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], cwd=str(target),
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=_child_env(), timeout=1800)
+                       capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=dict(_child_env(), BCC_INSTALLER_TEST_RUN="1"), timeout=1800)   # (0.4.7) tests of the installer itself skip
     tail = (p.stderr or "").strip().splitlines()
     ran = next((l for l in tail if l.startswith("Ran ")), "")
     return {"ok": p.returncode == 0, "summary": " ".join([ran] + tail[-1:]), "output": (p.stderr or "")[-4000:]}
