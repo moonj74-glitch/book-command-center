@@ -270,6 +270,20 @@ def _copy_checked_member(z, name, meta, out=None):
         raise ValueError(f'Backup member failed verification: {name}')
 
 
+def _same_folder_other_spelling(path, data_dir) -> bool:
+    """(0.4.7) Whether a recorded accepted-file path is inside this install's vault although it is written differently:
+    Windows can name one folder by its short 8.3 name (C:\\Users\\RUNNER~1\\...) or its long name, in any letter case, and
+    a record made in one spelling looked "outside the vault" when the installer named the folder the other way, so a
+    failed update stopped its own rollback. security.contained compares real spellings only for a local path with no
+    link, junction, network or device part (it refuses those before touching them), so nothing outside is let in."""
+    from .security import contained
+    try:
+        contained(Path(data_dir) / 'vault', path)
+        return True
+    except (ValueError, OSError):
+        return False
+
+
 def _relocate_vault_records(con, cfg, manifest, z, parts):
     """Map a moved backup to its restored bytes, never read its old absolute paths."""
     from .security import zip_read
@@ -286,7 +300,7 @@ def _relocate_vault_records(con, cfg, manifest, z, parts):
         old = PurePath(path)
         if not old.is_absolute() or '..' in old.parts:
             raise ValueError('Backup contains an invalid accepted-file path.')
-        if is_within(old, destination):
+        if is_within(old, destination) or _same_folder_other_spelling(path, cfg['_data']):
             continue
         if 'vault' not in parts or source is None or not source.is_absolute() or '..' in source.parts:
             raise ValueError('Restore the complete vault to relocate this database.')

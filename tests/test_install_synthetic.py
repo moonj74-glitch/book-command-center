@@ -153,5 +153,45 @@ class SyntheticInstall(unittest.TestCase):
         self.assertEqual({rel: sha(t / rel) for rel in install.app_files(t)}, program)
 
 
+class VaultPathSpelling(unittest.TestCase):
+    """(0.4.7) Windows can spell one folder two ways: C:\\Users\\RUNNER~1\\... (its short 8.3 name) and its long name. A
+    record made in one spelling was judged "outside the vault" when the installer named the folder the other way, so a
+    failed update on Windows stopped its own rollback ("Restore the complete vault to relocate this database"). Here the
+    short name is simulated: os.path.realpath maps it to the real folder, as Windows does."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.data = self.tmp / "longname" / "data"
+        (self.data / "vault" / "TEST").mkdir(parents=True)
+        (self.data / "vault" / "TEST" / "c1.txt").write_bytes(b"accepted chapter")
+        self.short = self.tmp / "SHORT~1" / "data"                     # the same folder, in its other spelling
+        self.con = sqlite3.connect(":memory:")
+        self.addCleanup(self.con.close)
+        self.con.execute("CREATE TABLE accepted(vault_path TEXT, sha256 TEXT)")
+
+    def relocate(self, stored, parts=("app", "database")):
+        self.con.execute("DELETE FROM accepted")
+        self.con.execute("INSERT INTO accepted VALUES(?, 'x')", (str(stored),))
+        real = os.path.realpath
+        def windows_realpath(p, *a, **k):                                  # what Windows' GetFinalPathName does
+            return real(str(p).replace(str(self.tmp / "SHORT~1"), str(self.tmp / "longname")), *a, **k)
+        from unittest import mock
+        with mock.patch("os.path.realpath", windows_realpath):
+            install._relocate_vault_records(self.con, {"_data": str(self.data)}, {"members": {}}, None, parts)
+        return self.con.execute("SELECT vault_path FROM accepted").fetchone()[0]
+
+    def test_the_same_vault_in_its_other_spelling_is_accepted_and_left_as_recorded(self):
+        stored = self.short / "vault" / "TEST" / "c1.txt"
+        self.assertEqual(self.relocate(stored), str(stored))
+
+    def test_a_path_really_outside_the_vault_is_still_refused(self):
+        for stored in (self.tmp / "longname" / "elsewhere" / "c1.txt", self.tmp / "SHORT~1" / "c1.txt",
+                       self.data / "vault" / ".." / ".." / "c1.txt"):
+            with self.subTest(stored=str(stored)):
+                with self.assertRaises(ValueError):
+                    self.relocate(stored)
+
+
 if __name__ == "__main__":
     unittest.main()
