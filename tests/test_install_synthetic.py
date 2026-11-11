@@ -123,6 +123,14 @@ class SyntheticInstall(unittest.TestCase):
         self.assertNotEqual(code, 0, out)
         if "Restored. The previous version (0.4.4) is in place." not in out:
             print("\n--- installer output ---\n" + out + "\n--- end ---", flush=True)
+            import os
+            from bookcc.db import load_config
+            data = load_config(t)["_data"]
+            print("--- paths ---\ntarget as given:", t, "\ntarget resolved:", t.resolve(),
+                  "\ndata (load_config):", data, "\ndata realpath:", os.path.realpath(data), flush=True)
+            for s, p in self.record(t)["accepted"]:
+                print("stored vault_path:", p, "\n  realpath:", os.path.realpath(p), flush=True)
+            print("--- end paths ---", flush=True)
         self.assertIn("Restored. The previous version (0.4.4) is in place.", out)
         self.assertEqual(install.version_of(t), "0.4.4", out)
         self.assertEqual({rel: sha(t / rel) for rel in install.app_files(t)}, program, out)   # every program file as it was
