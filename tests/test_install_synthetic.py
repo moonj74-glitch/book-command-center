@@ -53,9 +53,7 @@ class SyntheticInstall(unittest.TestCase):
         """An earlier version in use: program files, a catalog of its own, settings, and a record with an accepted
         chapter in the vault."""
         t = self.tmp / "Documents" / "Book Command Center"
-        for rel in install.app_files(APP):
-            (t / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(APP / rel, t / rel)
+        shutil.copytree(self.release(), t)
         shutil.copy2(APP / "seed" / "books.example.json", t / "seed" / "books.json")      # the installed copy's catalog
         init = t / "bookcc" / "__init__.py"
         init.write_text(init.read_text(encoding="utf-8").replace(f'"{install.version_of(APP)}"', f'"{version}"'), encoding="utf-8")
@@ -70,6 +68,18 @@ class SyntheticInstall(unittest.TestCase):
         p = subprocess.run([sys.executable, "-B", "-c", code, str(t)], capture_output=True, text=True, timeout=300)  # its own process,
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)                                                    # like the PC: nothing stays open here
         return t
+
+    def release(self):
+        """This program as a release, without the private catalog or file listings a full program folder may hold: a
+        release with a catalog installs it (that is how new books arrive), and this test is about the made-up book only."""
+        r = self.tmp / "release"
+        if not r.exists():
+            for rel in install.app_files(APP):
+                if rel.as_posix() in ("seed/books.json", "seed/listings.json") or rel.as_posix().startswith("tests/pilot-listings/"):
+                    continue
+                (r / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(APP / rel, r / rel)
+        return r
 
     def run_installer(self, target, release=APP, *extra):
         p = subprocess.run([sys.executable, "-B", "-m", "bookcc.install", str(target), *extra], cwd=str(release),
@@ -93,7 +103,7 @@ class SyntheticInstall(unittest.TestCase):
         t = self.earlier_install()
         before, settings, catalog = self.record(t), sha(t / "config.json"), sha(t / "seed" / "books.json")
         self.assertEqual(before["books"], 2)
-        code, out = self.run_installer(t)                                  # with the installer's own test run, as on the PC
+        code, out = self.run_installer(t, self.release())                  # with the installer's own test run, as on the PC
         self.assertEqual(code, 0, out)
         self.assertIn(f"Done. Book Command Center {install.version_of(APP)} is installed", out)
         self.assertEqual(install.version_of(t), install.version_of(APP))
@@ -102,7 +112,7 @@ class SyntheticInstall(unittest.TestCase):
         self.assertEqual(sha(t / "config.json"), settings)
         self.assertEqual(sha(t / "seed" / "books.json"), catalog)            # an update never takes the catalog away
         z = next((t / "data" / "backups").glob("pre-update 0.4.4 to *.zip"))
-        p = subprocess.run([sys.executable, "-B", "-m", "bookcc.install", "--restore", str(z), str(t)], cwd=str(APP),
+        p = subprocess.run([sys.executable, "-B", "-m", "bookcc.install", "--restore", str(z), str(t)], cwd=str(self.release()),
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertEqual(install.version_of(t), "0.4.4")
@@ -114,9 +124,7 @@ class SyntheticInstall(unittest.TestCase):
         before = self.record(t)
         program = {rel: sha(t / rel) for rel in install.app_files(t)}
         broken = self.tmp / "broken release"
-        for rel in install.app_files(APP):
-            (broken / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(APP / rel, broken / rel)
+        shutil.copytree(self.release(), broken)
         web = broken / "bookcc" / "web.py"
         web.write_text(web.read_text(encoding="utf-8") + "\nraise RuntimeError('a broken release')\n", encoding="utf-8")
         code, out = self.run_installer(t, broken, "--skip-tests")
@@ -144,7 +152,7 @@ class SyntheticInstall(unittest.TestCase):
         from bookcc.db import load_config, release_running_lock, running_lock
         held = running_lock(load_config(t)["_data"])                      # as a running Book Command Center holds it
         try:
-            code, out = self.run_installer(t, APP, "--skip-tests")
+            code, out = self.run_installer(t, self.release(), "--skip-tests")
         finally:
             release_running_lock(held)
             held.close()
