@@ -1,4 +1,4 @@
-# Book Command Center (version 0.4.6)
+# Book Command Center (version 0.4.7)
 
 The Book Command Center is a record of Jason Moon's books, the files that make them up, and the decisions made about them. It runs on your own PC. The dashboard opens in your web browser, but nothing goes on the internet: it runs only on this computer.
 
@@ -43,6 +43,15 @@ The Book Command Center is a record of Jason Moon's books, the files that make t
   - CSV files have one row per observation, with `finding_key`, `observation_key` and `review_key`.
   - "No open issues" is no longer confused with "review complete". While reviews are missing or partial, the page says **"Review incomplete: no open issues recorded yet"** and lists what is missing.
   - A manuscript fingerprint found only by file name in the folder scan is shown as **unverified** until you confirm on the round that it is the file the reviewers received.
+**New in 0.4.7 (November 13): a failed update always puts the earlier version back**
+
+- **The automatic rollback works whatever spelling Windows uses for the folder.** Windows can name one folder in two ways: its full name, or a short form like `C:\Users\RUNNER~1`. If your record named the program folder one way and the installer the other, a failed update stopped its own rollback with "Restore the complete vault to relocate this database". The new, broken version was left in place until you ran the restore command by hand. Now the two spellings are recognised as the same folder, and the earlier version and your record are put back by themselves. Paths really outside your vault are still refused. Found and fixed by the first run of the installer on a real Windows computer (GitHub's test machine).
+- **The installer is now tested on Windows after every change**, with a made-up book only:
+  - an update with its own test run;
+  - a broken release rolled back with every program file and record as before;
+  - the update's backup restoring the earlier version;
+  - an update refused while the program is running.
+
 **New in 0.4.6 (November 6): repairs from an independent review, and the whole program on GitHub**
 
 - **A checker that crashed is no longer reported as "DIFFERENCES".** A Python program that stops with an error also ends with exit code 1, the code for differences. Now the result is DIFFERENCES only when the checker says so. Otherwise it is **ERROR - CHECKER FAILED** with the checker's own last message, and you run it again. The checker now runs in UTF-8, so an accented letter or a long dash can't crash it on Windows.
@@ -277,7 +286,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
 ## Install or update
 
 1. Close Book Command Center (its black window).
-2. Unzip **Book-Command-Center-0.4.6.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.6`.
+2. Unzip **Book-Command-Center-0.4.7.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.7`.
 3. In that folder, double-click **Install or Update.bat**. It installs into `C:\Users\jason\Documents\Book Command Center`:
    - It stops if BCC is still running.
    - It backs up the database, the vault of accepted files, `config.json` and the current program into `data\backups\pre-update ... .zip`, and proves that backup before changing anything.
@@ -285,7 +294,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
    - It starts the installed copy on a spare port and checks the version, every record and real requests, then runs the tests. If any check fails, it puts the previous version back from the backup by itself.
    - If it finds no Book Command Center in that folder, it stops and asks before making a new, empty one (and names the OneDrive Documents folder if one is there). To update a copy kept somewhere else, give its folder: `Install or Update.bat "D:\Somewhere\Book Command Center"`.
 4. Double-click **Start Book Command Center.bat**. Leave the black window open while you use it.
-5. Check the result: the window ends with "Done. Book Command Center 0.4.6 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
+5. Check the result: the window ends with "Done. Book Command Center 0.4.7 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
 
 To undo an update later: `py -3 -m bookcc.install --restore "data\backups\pre-update ... .zip"` in the program folder. (If Windows says `py` is not recognized, type the full path of Python instead of `py -3`; the System page shows it.) It puts back that backup's program, database, vault and settings, and takes out only the files that update added.
 
@@ -428,6 +437,7 @@ The 0.4.5 tests:
 - `tests/test_checker_coverage.py`, `tests/test_checker_report_saving.py`: a full PASS, a limited-coverage pass, differences and errors are told apart, on the book page too; a check saved before 0.4.5 is judged from its report; a report that could not be saved is explained and never certified; the program starts, and the dashboard explains it, without the catalog file.
 - `tests/test_cloud_security.py`, `tests/test_restore_security.py`: the twelve security repairs, with signing in, oversized and malformed requests, unsafe paths, archives and restores.
 - `tests/test_roundtrip_synthetic.py`: a backup and restore of a made-up record, and the example catalog.
+- `tests/test_install_synthetic.py` (0.4.7): the installer end to end on a made-up book, so it runs on Windows in the GitHub test run, and the folder-spelling repair (it fails before the repair).
 - `tests/test_release_046.py`: one or more tests for each 0.4.6 repair; each fails on 0.4.5.
 - `tests/test_reconcile_045.py`: the sign-in page works under the dashboard's security policy; the launcher's link and a second start's link each sign in once; old, wrong and odd keys are refused; the folder checks work on Python 3.8.
 

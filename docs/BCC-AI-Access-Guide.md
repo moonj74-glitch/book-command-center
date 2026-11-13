@@ -1,4 +1,4 @@
-# Book Command Center: AI Access Guide (version 0.4.6)
+# Book Command Center: AI Access Guide (version 0.4.7)
 
 This guide is for the AIs that work on Jason Moon's books (ChatGPT, Claude, Perplexity and others). It explains how to get a book's actual files from the Book Command Center (BCC), how to resume work without rereading what hasn't changed, how to report finished work, and the rules that come with all of it.
 
