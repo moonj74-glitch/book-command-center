@@ -359,7 +359,9 @@ def scan(con, cfg, who="program", progress=None) -> dict:
         old = con.execute("SELECT * FROM files WHERE path=?", (full,)).fetchone()
         cloud = is_cloud_only(st)
         unchanged = bool(old) and old["size"] == st.st_size and abs((old["mtime"] or 0) - st.st_mtime) < 1 and bool(old["sha256"])
-        same = unchanged and not reindex and (ext.lower() not in READABLE or (old["text_ver"] or 0) == EXTRACT_VERSION)
+        # a document too large to read for text (none on record) is the same file while its size and date are
+        same = unchanged and not reindex and (ext.lower() not in READABLE or (old["text_ver"] or 0) == EXTRACT_VERSION
+                                              or (st.st_size > max_bytes and old["text_ver"] is None))
         if same and ext.lower() == ".zip" and con.execute(
                 "SELECT 1 FROM files WHERE substr(path, 1, ?)=? AND present=1 AND ext IN (%s) AND COALESCE(text_ver, 0)!=?"
                 % ",".join("?" * len(READABLE)), (len(full) + 2, full + "::", *READABLE, EXTRACT_VERSION)).fetchone():
@@ -432,7 +434,7 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                            or (not (sha and old["sha256"]) and (old["size"] != st.st_size or abs((old["mtime"] or 0) - st.st_mtime) >= 1))):
             changes[full] = "changed"
         if old:
-            if not same:
+            if changes.get(full) == "changed":         # counted as the content changed, not as it was re-read
                 stats["changed"] += 1
             sets = ",".join(f"{k}=?" for k in vals)
             con.execute(f"UPDATE files SET {sets} WHERE id=?", list(vals.values()) + [old["id"]])
@@ -528,7 +530,8 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                     changes[vpath] = "changed"
                 if old:
                     con.execute(f"UPDATE files SET {','.join(k + '=?' for k in vals)} WHERE id=?", list(vals.values()) + [old[0]])
-                    stats["changed"] += 1
+                    if changes.get(vpath) == "changed":
+                        stats["changed"] += 1
                 else:
                     vals["first_seen"] = now()
                     con.execute(f"INSERT INTO files({','.join(vals)}) VALUES({','.join('?' * len(vals))})", list(vals.values()))

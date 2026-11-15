@@ -392,5 +392,40 @@ class ADamagedZipKeepsItsDocuments(Library):
         self.assertIsNone(self.text("EXB Ch2v1 - Two.txt"))      # not the damaged zip's text
 
 
+class TheChangedCountCountsChanges(Library):
+    """Defect 12: every scan counted as "changed" the online-only files never hashed, every document over max_text_mb
+    (re-hashed each time) and every document of a zip read again, though none had changed."""
+
+    def test_an_unchanged_library_has_no_changes(self):
+        self.cfg["max_text_mb"] = 1
+        (self.book / "EXB Mv1 - Big.txt").write_text("word " * 300000, encoding="utf-8")
+        z = self.book / "EXB Listening Pack.zip"
+
+        def pack(three):
+            with zipfile.ZipFile(z, "w") as zf:
+                zf.writestr("EXB Ch1v1 - One.txt", "Chapter one text")
+                zf.writestr("EXB Ch3v1 - Three.txt", three)
+        pack("Chapter three text")
+        make_docx(self.book / "EXB Ch2v1 - Two.docx", ["Chapter 2", "text"])
+        cloud_size = os.stat(self.book / "EXB Ch2v1 - Two.docx").st_size     # online-only from the start: never hashed
+        hashed, orig_sha = [], scan.sha256
+        with mock.patch.object(scan, "is_cloud_only", lambda st: st.st_size == cloud_size), \
+                mock.patch.object(scan, "sha256", lambda p: hashed.append(os.path.basename(p)) or orig_sha(p)):
+            self.assertEqual(self.scan()["new"], 5)
+            self.assertIsNone(self.row("EXB Ch2v1 - Two.docx")["sha256"])
+            hashed.clear()
+            for _ in range(2):
+                s = self.scan()
+                self.assertEqual((s["new"], s["changed"], s["missing"]), (0, 0, 0), s)
+            pack("Chapter three, revised")                   # the zip and one document in it changed; the other did not
+            os.utime(z, (time.time() + 5,) * 2)
+            self.assertEqual(self.scan()["changed"], 2)
+            self.assertNotIn("EXB Mv1 - Big.txt", hashed)    # too large for text, unchanged: not hashed again
+            self.assertIsNone(self.row("EXB Mv1 - Big.txt")["text_ver"])
+            (self.book / "EXB Mv1 - Big.txt").write_text("other " * 300000, encoding="utf-8")
+            os.utime(self.book / "EXB Mv1 - Big.txt", (time.time() + 10,) * 2)
+            self.assertEqual(self.scan()["changed"], 1)       # a real change still counts, once
+            self.assertEqual(self.scan()["changed"], 0)
+
 if __name__ == "__main__":
     unittest.main()
