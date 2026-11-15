@@ -323,12 +323,28 @@ def scan(con, cfg, who="program", progress=None) -> dict:
         stats["seen"] += 1
         old = con.execute("SELECT * FROM files WHERE path=?", (full,)).fetchone()
         cloud = is_cloud_only(st)
-        same = old and old["size"] == st.st_size and abs((old["mtime"] or 0) - st.st_mtime) < 1 and old["sha256"] and not reindex \
-            and (ext.lower() not in READABLE or (old["text_ver"] or 0) == EXTRACT_VERSION)
+        unchanged = bool(old) and old["size"] == st.st_size and abs((old["mtime"] or 0) - st.st_mtime) < 1 and bool(old["sha256"])
+        same = unchanged and not reindex and (ext.lower() not in READABLE or (old["text_ver"] or 0) == EXTRACT_VERSION)
+        if same and ext.lower() == ".zip" and con.execute(
+                "SELECT 1 FROM files WHERE substr(path, 1, ?)=? AND present=1 AND ext IN (%s) AND COALESCE(text_ver, 0)!=?"
+                % ",".join("?" * len(READABLE)), (len(full) + 2, full + "::", *READABLE, EXTRACT_VERSION)).fetchone():
+            same = False                                # documents inside were read by an older extractor (or a restore)
         text_ver = old["text_ver"] if same else None
         sha, fp, words, first, body = (old["sha256"], old["fp_method"], old["words"], old["first_line"], None) if same else (None, None, None, None, None)
+        kept_cloud = False
         if not same:
-            if cloud:
+            if cloud and unchanged:
+                # unchanged, only evicted to online-only (or due to be re-read after a restore or a new extractor):
+                # its fingerprint and the text already on record still belong to it; it is read again once local
+                kept_cloud = True
+                stats["cloud_only"] += 1
+                sha, fp, words, first = old["sha256"], old["fp_method"], old["words"], old["first_line"]
+                has_text = con.execute("SELECT 1 FROM file_text WHERE path=?", (full,)).fetchone()
+                text_ver = old["text_ver"] if has_text and not reindex else None
+                if reindex and ext.lower() == ".zip":
+                    # the documents inside have no text since the restore: read them once the zip is local again
+                    con.execute("UPDATE files SET text_ver=NULL WHERE substr(path, 1, ?)=?", (len(full) + 2, full + "::"))
+            elif cloud:
                 fp = "cloud-only (not downloaded)"
                 stats["cloud_only"] += 1
             elif kind in ("audio", "video", "image", "package") and not cfg.get("hash_media"):
@@ -350,9 +366,9 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                         words = len(body.split())
                         first = paras[0][:300] if paras else ""
         # text already on record stays only if it is still this file's: same bytes, read by this extractor
-        keep_text = bool(old) and not same and body is None and bool(sha) and sha == old["sha256"] \
-            and (old["text_ver"] or 0) == EXTRACT_VERSION
-        if keep_text:
+        keep_text = kept_cloud or (bool(old) and not same and body is None and bool(sha) and sha == old["sha256"]
+                                   and (old["text_ver"] or 0) == EXTRACT_VERSION)
+        if keep_text and not kept_cloud:
             text_ver = old["text_ver"]
         role = role_for(parsed, os.path.basename(base) + os.sep + rel_dir, kind)
         ov = overrides.get(full)
@@ -403,7 +419,7 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                 for r in con.execute("SELECT path FROM files WHERE substr(path, 1, ?)=?", (len(full) + 2, full + "::")):
                     seen_paths.add(r[0])
                 con.execute("UPDATE files SET cloud_now=? WHERE substr(path, 1, ?)=?", (1 if cloud else 0, len(full) + 2, full + "::"))
-                if not same and old:
+                if not same and old and not kept_cloud:
                     # changed while online-only: what is inside can't be read now, so no earlier text stands for it
                     con.execute("DELETE FROM file_text WHERE substr(path, 1, ?)=?", (len(full) + 2, full + "::"))
             elif st.st_size <= ZIP_LIMIT:
