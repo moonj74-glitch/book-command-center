@@ -317,5 +317,36 @@ class AZipWithALargeMemberIsStillIndexed(Library):
         self.assertIsNone(self.row("EXB Ch2v1 - Two.txt"))
 
 
+class LargeOriginalsGoIntoPackets(Library):
+    """Defect 9: packet originals were read with the 25 MB document limit although handoff_max_mb is 300, so a
+    manuscript with large images could not be copied, and the summary still said "Manuscript accessible"."""
+
+    def manuscript(self, extra_mb):
+        p = self.book / "EXB Mv1 - Example Book One.docx"
+        make_docx(p, ["Chapter 1", "manuscript text"])
+        with zipfile.ZipFile(p, "a", zipfile.ZIP_STORED) as z:
+            z.writestr("word/media/image1.png", os.urandom(extra_mb * 1024 * 1024))
+        self.scan()
+        return p
+
+    def test_a_26_mb_manuscript_is_copied(self):
+        from bookcc import handoff
+        p = self.manuscript(26)
+        r = handoff.create(self.con, self.cfg, "EXB", "review")
+        ms = [e for e in r["files"] if e["need"] == "manuscript"][0]
+        self.assertEqual(ms.get("not_included"), None)
+        self.assertEqual((Path(r["path"]) / ms["original"]).read_bytes(), p.read_bytes())
+        self.assertNotEqual(r["summary"]["state"], "blocked")
+
+    def test_a_manuscript_left_out_is_not_called_accessible(self):
+        from bookcc import handoff
+        self.manuscript(2)
+        self.cfg["handoff_max_mb"] = 1
+        r = handoff.create(self.con, self.cfg, "EXB", "review")
+        self.assertEqual(r["summary"]["state"], "blocked")
+        self.assertNotIn("Manuscript accessible", r["summary"]["text"])
+        self.assertIn("Manuscript not copied into the packet", r["summary"]["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -196,8 +196,8 @@ def receipt_admit(data):
         raise ValueError('Receipt exceeds 5 MB.')
 
 
-def accepted_bytes(con, row, cfg=None):
-    data = bounded_read(vault_path(con, row, cfg))
+def accepted_bytes(con, row, cfg=None, limit=MAX_FILE):
+    data = bounded_read(vault_path(con, row, cfg), limit)
     if hashlib.sha256(data).hexdigest() != row['sha256']:
         raise PermissionError('The vault file does not match its accepted fingerprint. Run Verify Record.')
     return data

@@ -53,17 +53,19 @@ def _authority_state(con, code) -> dict:
     return {"next_action": na["id"] if na else None, "holds": [h["id"] for h in access.holds(con, code)]}
 
 
-def _read_bytes(f, con=None):
-    from .security import bounded_read, zip_admit, zip_read, MAX_FILE, registered_path, connection_config
+def _read_bytes(f, con=None, limit=None):
+    """limit: the most bytes to read (default the document limit, MAX_FILE); a packet passes its own size budget."""
+    from .security import bounded_read, zip_admit, zip_read, MAX_FILE, MAX_ZIP_TOTAL, registered_path, connection_config
     if con is not None:
         registered_path(con, connection_config(con), f)
+    limit = limit or MAX_FILE
     base, member = (f["path"].split("::", 1) + [None])[:2]
-    data = bounded_read(base)
+    data = bounded_read(base, limit)
     if member:
         import io
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            zip_admit(z)
-            return zip_read(z, member, MAX_FILE)
+            zip_admit(z, member=MAX_ZIP_TOTAL)       # archive limits; the member itself is bounded below
+            return zip_read(z, member, limit)
     return data
 
 
@@ -235,7 +237,7 @@ def _fill(con, cfg, code, tm, folder, work) -> list:
                 arow = con.execute("SELECT * FROM accepted WHERE code=? AND unit=? AND superseded_at IS NULL",
                                    (code, it.get("unit") or "M")).fetchone()
                 from .security import accepted_bytes
-                data, ext = accepted_bytes(con, arow, cfg), os.path.splitext(arow["src_name"])[1]
+                data, ext = accepted_bytes(con, arow, cfg, limit=limit), os.path.splitext(arow["src_name"])[1]
                 if hashlib.sha256(data).hexdigest() != arow["sha256"]:
                     e["access"] = "unreadable"
                     e["not_included"] = "the vault copy no longer matches its accepted fingerprint: run Verify Record"
@@ -250,7 +252,8 @@ def _fill(con, cfg, code, tm, folder, work) -> list:
                     e["access"], e["not_included"], e["late"] = state, access.ACCESS_TEXT.get(state, state), True
                     entries.append(e)
                     continue
-                data, ext, tag = _read_bytes(f, con=con), f["ext"], f"F{f['id']}"
+                # an original is read up to the packet's size budget (handoff_max_mb), not the text limit
+                data, ext, tag = _read_bytes(f, con=con, limit=limit), f["ext"], f"F{f['id']}"
         except Exception as ex:          # locked, gone, or a damaged/encrypted zip: named in the packet, not fatal
             e["access"], e["not_included"], e["late"] = "unreadable", f"could not be read ({ex.__class__.__name__})", True
             entries.append(e)
@@ -289,7 +292,17 @@ def _summary_after_copy(summary, entries) -> dict:
         return summary
     s = dict(summary)
     s["unavailable"] = summary["unavailable"] + [f"{x.get('name') or x['label']}: {x['not_included']}" for x in late]
-    s["text"] = summary["text"].rstrip(".") + f"; {len(late)} more item(s) could not be copied into the packet."
+    parts = summary["text"].rstrip(".").split("; ")
+    ms = [x for x in late if x.get("need") == "manuscript"]
+    if ms and parts and parts[0].startswith("Manuscript accessible"):
+        # found at the last scan, but not in this packet: never "accessible" here
+        parts[0] = f"Manuscript not copied into the packet ({ms[0]['not_included']})"
+    n_ch = sum(1 for x in late if x.get("need") == "chapter")
+    for k, part in enumerate(parts):
+        m = re.fullmatch(r"(\d+) of (\d+) chapter files accessible", part)
+        if m and n_ch:
+            parts[k] = f"{max(0, int(m.group(1)) - n_ch)} of {m.group(2)} chapter files in the packet"
+    s["text"] = "; ".join(parts) + f"; {len(late)} more item(s) could not be copied into the packet."
     s["state"] = "blocked" if any(x["required"] for x in late) or summary["state"] == "blocked" else "usable with gaps"
     return s
 
