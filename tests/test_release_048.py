@@ -171,5 +171,31 @@ class ARefusedFindingsFileLeavesNothing(Library):
         self.assertEqual(self.counts()[:2], [1, 1])
 
 
+class ARoundWithNoReviewsIsNotAReview(Library):
+    """Defect 4: a round with no expected reviewers and no reviews gave no review gap, so the verdict could say
+    "Reviews complete: physical-book lookups are the only open items" when no review was ever received."""
+
+    def imp(self, issues):
+        return clearance.import_findings(self.con, "EXB", {
+            "schema_version": 3, "book": "EXB",
+            "round": {"key": "r1", "kind": "source-clearance review", "purpose": "p",
+                      "manuscript": {"file": "EXB Mv3.docx", "sha256": "a" * 64}},
+            "issues": issues})
+
+    def test_physical_lookups_only(self):
+        self.imp([{"key": "i1", "finding": "Quote needs checking in print", "category": "physical-source", "unit": "C1",
+                   "source": {"title": "Some Book"}, "question": "Is the quote on p.12?", "digital_routes": ["Google Books"]}])
+        s = clearance.summary(self.con, "EXB")
+        self.assertNotEqual(s["state"], "only-physical")
+        self.assertTrue(any("no reviews recorded in round" in g for g in s["review_gaps"]), s["review_gaps"])
+
+    def test_nothing_open(self):
+        rid = self.imp([{"key": "i1", "finding": "Typo", "category": "mechanical"}])["round_id"]
+        clearance.update_issue(self.con, "EXB-0001", {"status": "rejected-with-reason", "disposition": "not a typo"})
+        self.assertEqual(clearance.summary(self.con, "EXB")["state"], "review-incomplete")
+        clearance.record_review(self.con, rid, "GPT", coverage="complete")
+        self.assertEqual(clearance.summary(self.con, "EXB")["state"], "nothing-open")
+
+
 if __name__ == "__main__":
     unittest.main()

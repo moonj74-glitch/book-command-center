@@ -597,6 +597,9 @@ def summary(con, code) -> dict:
         label = f"Round {r['id']} ({r['kind']})"
         if st["missing"]:
             review_gaps.append(f"{label}: no review received yet from {', '.join(st['missing'])}")
+        elif not st["reviews"]:
+            # a round no review was ever recorded in reviewed nothing, whoever was (or wasn't) expected
+            review_gaps.append(f"{label}: no reviews recorded in round {r['id']}")
         for name, gaps in st["partial"].items():
             review_gaps.append(f"{label}: {name}'s coverage is partial" + (f" (not covered: {', '.join(gaps)})" if gaps else
                                " and the round has no part list to measure it against"))
