@@ -14,8 +14,8 @@ from unittest import mock
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
 
-from bookcc import clearance, db, scan, seed      # noqa: E402
-from tests.fixture import make_docx               # noqa: E402
+from bookcc import clearance, db, reading, scan, seed      # noqa: E402
+from tests.fixture import DOCX_CT, RELS, make_docx         # noqa: E402
 
 
 class Library(unittest.TestCase):
@@ -195,6 +195,40 @@ class ARoundWithNoReviewsIsNotAReview(Library):
         self.assertEqual(clearance.summary(self.con, "EXB")["state"], "review-incomplete")
         clearance.record_review(self.con, rid, "GPT", coverage="complete")
         self.assertEqual(clearance.summary(self.con, "EXB")["state"], "nothing-open")
+
+
+class WordTextBoxesAreReadOnce(unittest.TestCase):
+    """Defect 5: a Word text box (mc:AlternateContent with a Choice and its legacy Fallback, each holding the same
+    w:txbxContent paragraphs) was extracted up to four times and glued into the paragraph around it."""
+
+    NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+          'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wps="x" '
+          'xmlns:v="urn:schemas-microsoft-com:vml"')
+
+    def docx(self, body):
+        import io
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("[Content_Types].xml", DOCX_CT)
+            z.writestr("_rels/.rels", RELS)
+            z.writestr("word/document.xml", f'<?xml version="1.0"?><w:document {self.NS}><w:body>{body}</w:body></w:document>')
+        return b.getvalue()
+
+    def test_a_text_box_is_its_own_paragraph_once(self):
+        tb = ('<w:txbxContent><w:p><w:r><w:t>Sidebar text</w:t></w:r></w:p>'
+              '<w:p><w:r><w:t>Second line</w:t></w:r></w:p></w:txbxContent>')
+        body = ('<w:p><w:r><w:t>Before. </w:t></w:r><w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>'
+                f'<wps:txbx>{tb}</wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox>{tb}</v:textbox>'
+                '</w:pict></mc:Fallback></mc:AlternateContent></w:r><w:r><w:t>After.</w:t></w:r></w:p>'
+                '<w:p><w:r><w:t>Next paragraph</w:t></w:r></w:p>'
+                '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>In a table</w:t></w:r></w:p></w:tc></w:tr></w:tbl>')
+        self.assertEqual(scan.text_from_bytes(self.docx(body), ".docx"),
+                         ["Before. After.", "Sidebar text", "Second line", "Next paragraph", "In a table"])
+
+    def test_the_extractor_version_is_raised_and_the_note_is_true(self):
+        self.assertGreaterEqual(scan.EXTRACT_VERSION, 3)
+        self.assertNotIn("text boxes, images", reading.EXTRACTION_NOTE[".docx"])
+        self.assertIn("text box", reading.EXTRACTION_NOTE[".docx"])
 
 
 if __name__ == "__main__":

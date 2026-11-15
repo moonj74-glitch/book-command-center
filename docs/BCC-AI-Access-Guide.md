@@ -20,7 +20,7 @@ This guide is for the AIs that work on Jason Moon's books (ChatGPT, Claude, Perp
    | `not on record` | Not found in any registered folder (for example, a review recorded in a round but never saved) |
 
    Never report a book as accessible because its title appears.
-5. **The original file is authoritative.** Extracted text loses footnotes, comments, text boxes, images and table layout. Every text answer says what its extraction leaves out. Use the original DOCX/PDF when those matter.
+5. **The original file is authoritative.** Extracted text loses footnotes, comments, images and table layout (a text box's text follows the paragraph it is anchored in). Every text answer says what its extraction leaves out. Use the original DOCX/PDF when those matter.
 6. **A page, an excerpt or a summary is not a complete read.** A full review covers every assigned source completely (see *What counts as read*).
 7. **Cite what you worked from.** Give the packet ID or assignment number and the fingerprints (SHA-256) of what you used.
 

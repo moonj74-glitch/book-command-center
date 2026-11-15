@@ -25,6 +25,7 @@ from .security import (bounded_read, zip_admit, zip_read, xml_parse, local_path,
                        contained, MAX_FILE, MAX_TEXT, MAX_PARAGRAPHS)
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
 ZIP_LIMIT = 200 * 1024 * 1024
 CLOUD_ONLY_BITS = 0x00400000 | 0x00040000 | 0x00001000   # RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE
 SKIP_DIRS = {".dropbox.cache", ".trash", "$recycle.bin", "__macosx", ".git"}
@@ -42,24 +43,48 @@ ROLE_FOLDERS = [
 
 
 def docx_text(src) -> list[str]:
-    """src: a path or a file-like object."""
+    """src: a path or a file-like object. Each paragraph once, in document order. A text box (w:txbxContent, inside a
+    paragraph's run) has paragraphs of its own: they follow the paragraph it is anchored in, as their own paragraphs,
+    and Word's legacy copy of the same text box (mc:Fallback beside mc:Choice) is skipped."""
     with zipfile.ZipFile(src) as z:
         zip_admit(z)
         xml = zip_read(z, "word/document.xml")
     root = xml_parse(xml)
     paras = []
-    for p in root.iter(W + "p"):
-        parts = []
-        for el in p.iter():
-            if el.tag == W + "t" and el.text:
-                parts.append(el.text)
-            elif el.tag in (W + "tab", W + "br"):
-                parts.append(" ")
+
+    def paragraph(p):
+        parts, inner = [], []
+
+        def walk(el):
+            for ch in el:
+                if ch.tag == MC + "Fallback":
+                    continue
+                if ch.tag == W + "p":            # a text box's paragraph: its own paragraph, not part of this one
+                    inner.append(ch)
+                    continue
+                if ch.tag == W + "t" and ch.text:
+                    parts.append(ch.text)
+                elif ch.tag in (W + "tab", W + "br"):
+                    parts.append(" ")
+                walk(ch)
+        walk(p)
         t = re.sub(r"\s+", " ", "".join(parts)).strip()
         if t:
             paras.append(t)
             if len(paras) > MAX_PARAGRAPHS:
                 raise ValueError('Document has too many paragraphs.')
+        for q in inner:
+            paragraph(q)
+
+    def body(el):
+        for ch in el:
+            if ch.tag == MC + "Fallback":
+                continue
+            if ch.tag == W + "p":
+                paragraph(ch)
+            else:
+                body(ch)
+    body(root)
     return paras
 
 
@@ -189,7 +214,7 @@ def read_text(path: str, ext: str) -> list[str] | None:
 READABLE = (".docx", ".md", ".txt", ".epub", ".pdf")
 # The version of the text extraction above. A document read by the same version, unchanged since, is not read again;
 # raising this number makes the next scan read every document again (0.3.x text counts as version 1).
-EXTRACT_VERSION = 2
+EXTRACT_VERSION = 3          # 3 (0.4.8): Word text boxes once each, as their own paragraphs
 
 
 def long_path(p: str, force: bool = False, nt: bool = os.name == "nt") -> str:

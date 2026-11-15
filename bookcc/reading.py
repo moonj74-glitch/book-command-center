@@ -27,8 +27,9 @@ MIN_CHARS = 500
 MIN_EQUIVALENT_CHARS = 200
 
 EXTRACTION_NOTE = {
-    ".docx": "Paragraph text of the Word file. Footnotes, endnotes, comments, text boxes, images and table layout are "
-             "not in this text; the original file has them.",
+    ".docx": "Paragraph text of the Word file; the text of each text box follows, as its own paragraphs, the paragraph "
+             "it is anchored in. Footnotes, endnotes, comments, images, text box placement and table layout are not in "
+             "this text; the original file has them.",
     ".pdf": "Text drawn from the PDF's pages (needs the optional pypdf). Line breaks, columns and images may not "
             "survive; the original file is authoritative.",
     ".epub": "Text of the EPUB's chapters in reading order, without images or styling.",
