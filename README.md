@@ -1,4 +1,4 @@
-# Book Command Center (version 0.4.7)
+# Book Command Center (version 0.4.8)
 
 The Book Command Center is a record of Jason Moon's books, the files that make them up, and the decisions made about them. It runs on your own PC. The dashboard opens in your web browser, but nothing goes on the internet: it runs only on this computer.
 
@@ -43,6 +43,29 @@ The Book Command Center is a record of Jason Moon's books, the files that make t
   - CSV files have one row per observation, with `finding_key`, `observation_key` and `review_key`.
   - "No open issues" is no longer confused with "review complete". While reviews are missing or partial, the page says **"Review incomplete: no open issues recorded yet"** and lists what is missing.
   - A manuscript fingerprint found only by file name in the folder scan is shown as **unverified** until you confirm on the round that it is the file the reviewers received.
+**New in 0.4.8 (November 15): repairs from a second independent review**
+
+A second review covered scanning, handoff packets, assignments, the findings import and paged reading. Every repair below has a test that fails on 0.4.7.
+
+- **Your record:**
+  - A file kept only in the cloud (iCloud "online-only") kept losing its fingerprint and text after a restore. Every assignment using it then failed, and its packets went out of date. Now an unchanged file keeps them.
+  - If a folder in your settings was written differently from how files are stored (for example with `/` instead of `\`), a missing drive could mark all its files "gone". It never does now.
+  - A zip that can't be opened (damaged, or still syncing) no longer marks the documents inside it gone. It is named in the scan's list of unreadable files.
+  - A zip holding one large file (such as an mp3 over the text limit) is now still indexed, skipping only that file.
+  - The scan's "changed" count now counts only real changes. Before, online-only files and very large files were counted as changed at every scan.
+- **Reviews and findings:**
+  - A findings file that is refused now leaves nothing behind. Before, its review round and reviews could stay in your record. Wrong value types, such as a number where text belongs, are refused with a clear message.
+  - A round with no reviews recorded now counts as an incomplete review. The book page can no longer say "physical-book lookups are the only open items" when no review was ever received.
+- **The AIs:**
+  - A change to any of an assignment's inputs now sends the AI to you ("ask Jason") instead of asking it again for work that can no longer pass.
+  - `/api/changes` for one book now includes its issues, review rounds and import conflicts.
+  - Word text boxes are read once, as their own paragraphs. Before, they were read up to four times and run into the text around them. Documents are read again at the next scan.
+- **Handoff packets:**
+  - Packets now carry originals up to the packet limit (`handoff_max_mb`, 300 MB), not just files under 25 MB.
+  - A packet no longer says "Manuscript accessible" when the manuscript couldn't be copied.
+  - Two files with the same name but different types (such as `GPT review.docx` and `GPT review.txt`) now get their own text files in a packet.
+- **File names:** a standard name with a leading zero (`TEM C04v2`) is now part C4, as the older naming styles were already read.
+
 **New in 0.4.7 (November 13): a failed update always puts the earlier version back**
 
 - **The automatic rollback works whatever spelling Windows uses for the folder.** Windows can name one folder in two ways: its full name, or a short form like `C:\Users\RUNNER~1`. If your record named the program folder one way and the installer the other, a failed update stopped its own rollback with "Restore the complete vault to relocate this database". The new, broken version was left in place until you ran the restore command by hand. Now the two spellings are recognised as the same folder, and the earlier version and your record are put back by themselves. Paths really outside your vault are still refused. Found and fixed by the first run of the installer on a real Windows computer (GitHub's test machine).
@@ -286,7 +309,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
 ## Install or update
 
 1. Close Book Command Center (its black window).
-2. Unzip **Book-Command-Center-0.4.7.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.7`.
+2. Unzip **Book-Command-Center-0.4.8.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.8`.
 3. In that folder, double-click **Install or Update.bat**. It installs into `C:\Users\jason\Documents\Book Command Center`:
    - It stops if BCC is still running.
    - It backs up the database, the vault of accepted files, `config.json` and the current program into `data\backups\pre-update ... .zip`, and proves that backup before changing anything.
@@ -294,7 +317,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
    - It starts the installed copy on a spare port and checks the version, every record and real requests, then runs the tests. If any check fails, it puts the previous version back from the backup by itself.
    - If it finds no Book Command Center in that folder, it stops and asks before making a new, empty one (and names the OneDrive Documents folder if one is there). To update a copy kept somewhere else, give its folder: `Install or Update.bat "D:\Somewhere\Book Command Center"`.
 4. Double-click **Start Book Command Center.bat**. Leave the black window open while you use it.
-5. Check the result: the window ends with "Done. Book Command Center 0.4.7 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
+5. Check the result: the window ends with "Done. Book Command Center 0.4.8 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
 
 To undo an update later: `py -3 -m bookcc.install --restore "data\backups\pre-update ... .zip"` in the program folder. (If Windows says `py` is not recognized, type the full path of Python instead of `py -3`; the System page shows it.) It puts back that backup's program, database, vault and settings, and takes out only the files that update added.
 
@@ -437,6 +460,7 @@ The 0.4.5 tests:
 - `tests/test_checker_coverage.py`, `tests/test_checker_report_saving.py`: a full PASS, a limited-coverage pass, differences and errors are told apart, on the book page too; a check saved before 0.4.5 is judged from its report; a report that could not be saved is explained and never certified; the program starts, and the dashboard explains it, without the catalog file.
 - `tests/test_cloud_security.py`, `tests/test_restore_security.py`: the twelve security repairs, with signing in, oversized and malformed requests, unsafe paths, archives and restores.
 - `tests/test_roundtrip_synthetic.py`: a backup and restore of a made-up record, and the example catalog.
+- `tests/test_release_048.py` (0.4.8): one or more tests for each repair from the second review; each fails on 0.4.7.
 - `tests/test_install_synthetic.py` (0.4.7): the installer end to end on a made-up book, so it runs on Windows in the GitHub test run, and the folder-spelling repair (it fails before the repair).
 - `tests/test_release_046.py`: one or more tests for each 0.4.6 repair; each fails on 0.4.5.
 - `tests/test_reconcile_045.py`: the sign-in page works under the dashboard's security policy; the launcher's link and a second start's link each sign in once; old, wrong and odd keys are refused; the folder checks work on Python 3.8.

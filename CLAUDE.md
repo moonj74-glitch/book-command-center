@@ -11,7 +11,7 @@ BCC is Jason Moon's local, offline Windows program for managing his books. It ke
 
 The stack is Python stdlib only: SQLite with FTS5, an `http.server` dashboard at 127.0.0.1:8765, and `.bat` launchers. There are no dependencies (`pypdf` is optional).
 
-**Current code version: 0.4.7** (Nov 13, 2026): a failed update on Windows rolls back even when the record and the installer spell the program folder differently (8.3 short name vs long name); the installer is tested end to end on Windows (`tests/test_install_synthetic.py`). Branch `claude/bcc-0.4.7-polish`. 0.4.6 (Nov 6): the whole program in the GitHub repository, a test workflow, and repairs (see the README's "New in 0.4.6"). Before that, 0.4.5: 0.4.4 joined with the GitHub line: the twelve security repairs from the Oct 28 review (PR #1 on github.com/moonj74-glitch/book-command-center) and the Publishing Checker coverage fix (a PASS (LIMITED COVERAGE) is never certified; the program starts without seed/books.json). Branch `reconcile/0.4.5-dashboard-on-security`. See the README's "New in 0.4.5".
+**Current code version: 0.4.8** (Nov 15, 2026): repairs from a second independent review (scan, handoff, assign, clearance, resume, names); see the README's "New in 0.4.8" and `tests/test_release_048.py`. Branch `claude/bcc-0.4.8`. 0.4.7 (Nov 13): a failed update on Windows rolls back even when the record and the installer spell the program folder differently (8.3 short name vs long name); the installer is tested end to end on Windows (`tests/test_install_synthetic.py`). Branch `claude/bcc-0.4.7-polish`. 0.4.6 (Nov 6): the whole program in the GitHub repository, a test workflow, and repairs (see the README's "New in 0.4.6"). Before that, 0.4.5: 0.4.4 joined with the GitHub line: the twelve security repairs from the Oct 28 review (PR #1 on github.com/moonj74-glitch/book-command-center) and the Publishing Checker coverage fix (a PASS (LIMITED COVERAGE) is never certified; the program starts without seed/books.json). Branch `reconcile/0.4.5-dashboard-on-security`. See the README's "New in 0.4.5".
 
 **0.4.3** (Oct 31, 2026): the dashboard release. The record, the AI interface and the installer are 0.4.2's; the dashboard is new (Today, Work and results, result and assignment pages, System, a design served from `bookcc/static`, a Content-Security-Policy). See the README's "New in 0.4.3".
 
@@ -24,7 +24,7 @@ The stack is Python stdlib only: SQLite with FTS5, an `http.server` dashboard at
 
 **On Jason's PC:** unverified. The live program identified itself as 0.3.1 on Oct 18 (GPT's inspection; a pre-0.3 database with 35 books, 1,112 file records, two accepted versions). Packages 0.4.2 to 0.4.7 were delivered, but no installation on the PC has been confirmed since. Never infer a live installation from tests of an isolated copy; ask what the installer window said (`data\install-log.txt`).
 
-**History:** 0.3.1 as received → 0.3.2 (repairs, Oct 16) → 0.4.0 (Oct 18, not installed) → two different 0.4.1 builds (Claude's, Oct 19; GPT's, Oct 18; neither installed) → 0.4.2 (Oct 21, their merge) → 0.4.3 (Oct 31, the dashboard) → 0.4.4 (Nov 1, robustness on the PC) → 0.4.5 (Nov 6, joined with the GitHub security and checker work) → 0.4.6 (Nov 6, the whole program in the repository; repairs) → 0.4.7 (Nov 13, Windows rollback repair). The zip has no `.git` folder: start a fresh repository from it (`git init`).
+**History:** 0.3.1 as received → 0.3.2 (repairs, Oct 16) → 0.4.0 (Oct 18, not installed) → two different 0.4.1 builds (Claude's, Oct 19; GPT's, Oct 18; neither installed) → 0.4.2 (Oct 21, their merge) → 0.4.3 (Oct 31, the dashboard) → 0.4.4 (Nov 1, robustness on the PC) → 0.4.5 (Nov 6, joined with the GitHub security and checker work) → 0.4.6 (Nov 6, the whole program in the repository; repairs) → 0.4.7 (Nov 13, Windows rollback repair) → 0.4.8 (Nov 15, second review's repairs). The zip has no `.git` folder: start a fresh repository from it (`git init`).
 
 Design points to keep:
 
@@ -158,13 +158,13 @@ Design points to keep:
 
 ## Next steps (as of Nov 15, 2026)
 
-1. **Jason's PC test of 0.4.7** (delivered Nov 13, `Book-Command-Center-0.4.7.zip`): unzip, run **Install or Update.bat**, then
-   **Start Book Command Center.bat**. Success: the window ends "Done. Book Command Center 0.4.7 is installed" and Today shows his books
+1. **Jason's PC test of 0.4.8** (delivered Nov 15, `Book-Command-Center-0.4.8.zip`; it replaces 0.4.7): unzip, run **Install or Update.bat**, then
+   **Start Book Command Center.bat**. Success: the window ends "Done. Book Command Center 0.4.8 is installed" and Today shows his books
    and accepted chapters. The installer backs up first and rolls back by itself; its log is `data\install-log.txt`.
    - A cloud session can reach the PC only when it is linked to Jason's computer through the Claude desktop app.
    - After installing, the first start scans every book: the first real scan of the catalog.
 2. **Branches and PRs** (github.com/moonj74-glitch/book-command-center): draft PR #2 (`reconcile/0.4.5-dashboard-on-security`, 0.4.6,
-   includes PR #1) is waiting for Jason; `claude/bcc-0.4.7-polish` (0.4.7) builds on it. Nothing is merged into `main` without his say.
+   includes PR #1) is waiting for Jason; `claude/bcc-0.4.7-polish` (0.4.7) builds on it, and `claude/bcc-0.4.8` (0.4.8) on that. Nothing is merged into `main` without his say.
 3. **Folders** (from Oct 16): two suggestions wait for Jason (JTF1 ← iCloud "The Jesus They Forgot"; WSGL ← iCloud "When science gets
    lucky"); still without a folder: CLAIR, WCM, MEM, SOP.
 4. **Then, on the PC:** the retrieval test (Handoffs page), the WSW pilot acceptance and checker run, the WS source-clearance pilot
