@@ -277,6 +277,16 @@ def scan_targets(con, cfg) -> list[tuple[str, str, str]]:
             if want == "all" or r["code"] in want]
 
 
+def _comparable(path: str, folder: bool = False) -> str:
+    """A path spelled the way stored paths are (local_path: absolute, normalized), in the case Windows compares by."""
+    try:
+        p = str(local_path(path))
+    except (ValueError, OSError):
+        p = os.path.abspath(path)
+    p = os.path.normcase(p)
+    return os.path.join(p, "") if folder else p
+
+
 def scan(con, cfg, who="program", progress=None) -> dict:
     reader = NameReader(book_reader_rows(con))
     overrides = {r["path"]: r for r in con.execute("SELECT * FROM overrides")}
@@ -553,9 +563,10 @@ def scan(con, cfg, who="program", progress=None) -> dict:
     prev = con.execute("SELECT id, path, root_kind, folder_book FROM files WHERE present=1").fetchall()
     # If iCloud Drive or Dropbox itself isn't there (not running, not signed in), its files are not "gone": they keep
     # their last known state rather than every book on that drive suddenly reading as missing.
-    absent_roots = tuple(os.path.join(cfg["roots"][k], "") for k in stats["roots_missing"] if cfg["roots"].get(k))
+    # Compared as stored paths are spelled (C:/x and C:\x, /x/./y and /x/y are one folder), never as typed in the settings.
+    absent_roots = tuple(_comparable(cfg["roots"][k], folder=True) for k in stats["roots_missing"] if cfg["roots"].get(k))
     for r in prev:
-        if r["path"] in seen_paths or (absent_roots and r["path"].startswith(absent_roots)):
+        if r["path"] in seen_paths or (absent_roots and _comparable(r["path"].split("::", 1)[0]).startswith(absent_roots)):
             continue
         if r["folder_book"] in scanned_books or (r["root_kind"] == "downloads" and cfg.get("scan_downloads")):
             con.execute("UPDATE files SET present=0 WHERE id=?", (r["id"],))

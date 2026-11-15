@@ -107,5 +107,27 @@ class AnEvictedFileKeepsItsFingerprint(Library):
         self.assertEqual(self.text("EXB Ch1v1 - One.txt"), "Chapter one text")
 
 
+class AMissingRootSpelledDifferently(Library):
+    """Defect 2: the absent-root test compared the settings' root as typed with stored paths, so a root spelled another
+    way (C:/Users/... for C:\\Users\\..., or /x/./y) made every file on a missing drive read as gone."""
+
+    def test_its_files_are_not_marked_gone(self):
+        make_docx(self.book / "EXB Ch1v1 - One.docx", ["Chapter 1", "hello world"])
+        self.scan()
+        cfg = dict(self.cfg, roots=dict(self.cfg["roots"]))
+        parent, leaf = os.path.split(str(self.icloud))
+        cfg["roots"]["icloud"] = parent + os.sep + "." + os.sep + leaf + os.sep
+        if os.name == "nt":
+            cfg["roots"]["icloud"] = cfg["roots"]["icloud"].replace("\\", "/")
+        self.assertEqual(self.scan(cfg)["missing"], 0)
+        shutil.move(str(self.icloud), str(self.icloud) + " away")
+        s = self.scan(cfg)
+        self.assertEqual(s["roots_missing"], ["icloud"])
+        self.assertEqual(s["missing"], 0)
+        r = self.row("EXB Ch1v1 - One.docx")
+        self.assertEqual(r["present"], 1)
+        self.assertNotEqual(r["change_kind"], "gone")
+
+
 if __name__ == "__main__":
     unittest.main()
