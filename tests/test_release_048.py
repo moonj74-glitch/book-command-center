@@ -292,5 +292,30 @@ class AChangedInputSendsTheAIToJason(Library):
         self.assertEqual(resume.resume(self.con, "EXB", ai="Claude")["next_eligible_action"]["action"], "ask_jason")
 
 
+class AZipWithALargeMemberIsStillIndexed(Library):
+    """Defect 8: a zip was refused whole when any member was over max_text_mb (an mp3 beside the chapter files), so
+    its documents were never indexed, and after the first scan never named."""
+
+    def test_the_large_member_is_skipped_on_its_own(self):
+        self.cfg["max_text_mb"] = 1
+        with zipfile.ZipFile(self.book / "EXB Listening Pack.zip", "w", zipfile.ZIP_STORED) as zf:
+            zf.writestr("EXB Ch1v1 - One.txt", "Chapter one text")
+            zf.writestr("EXB Ch1v1 - One notes.txt", "x" * (2 * 1024 * 1024))
+            zf.writestr("EXB Ch1 audio.mp3", os.urandom(2 * 1024 * 1024))
+        s = self.scan()
+        self.assertEqual(s["unreadable"], [])
+        self.assertEqual(self.text("EXB Ch1v1 - One.txt"), "Chapter one text")
+        self.assertIsNone(self.row("EXB Ch1v1 - One notes.txt"))      # too large to read: skipped, as before
+        self.assertIsNone(self.row("EXB Ch1 audio.mp3"))
+
+    def test_archive_limits_still_hold(self):
+        with zipfile.ZipFile(self.book / "EXB Bomb.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("EXB Ch2v1 - Two.txt", "Chapter two text")
+            zf.writestr("EXB Ch2v1 - Zeros.txt", b"\0" * (30 * 1024 * 1024))
+        s = self.scan()
+        self.assertTrue(any("EXB Bomb.zip" in u for u in s["unreadable"]), s["unreadable"])
+        self.assertIsNone(self.row("EXB Ch2v1 - Two.txt"))
+
+
 if __name__ == "__main__":
     unittest.main()

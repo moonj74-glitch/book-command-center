@@ -22,7 +22,7 @@ from xml.etree import ElementTree as ET
 from .db import book_reader_rows, has_fts, log, meta_get, meta_set, now, revision
 from .names import NameReader, ext_kind, split_ext
 from .security import (bounded_read, zip_admit, zip_read, xml_parse, local_path, relative_path,
-                       contained, MAX_FILE, MAX_TEXT, MAX_PARAGRAPHS)
+                       contained, MAX_FILE, MAX_TEXT, MAX_PARAGRAPHS, MAX_ZIP_TOTAL)
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
@@ -470,7 +470,9 @@ def scan(con, cfg, who="program", progress=None) -> dict:
             stats["read_errors"] += 1
             return
         with z:
-            infos = zip_admit(z, member=max_bytes)
+            # the archive's own limits (entries, total size, compression) admit it; a member too large to read for text
+            # (an audio track beside the chapter files) is skipped on its own below, not a reason to skip the zip
+            infos = zip_admit(z, member=MAX_ZIP_TOTAL)
             budget = 0
             for info in infos:
                 if info.is_dir() or info.file_size > max_bytes:
