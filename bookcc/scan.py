@@ -466,8 +466,15 @@ def scan(con, cfg, who="program", progress=None) -> dict:
         """Read the documents inside a zip (for example a chapter-by-chapter listening pack) without unpacking it."""
         try:
             z = zipfile.ZipFile(long_path(full))
-        except Exception:
+        except Exception as ex:                  # damaged or half-synced: named, and what was inside keeps its record
             stats["read_errors"] += 1
+            stats["unreadable"].append(f"{full} ({ex.__class__.__name__})")
+            for r in con.execute("SELECT path FROM files WHERE substr(path, 1, ?)=?", (len(full) + 2, full + "::")).fetchall():
+                seen_paths.add(r[0])
+            # as for one member that can't be read: still there, but not readable now, and no earlier text stands for it
+            con.execute("UPDATE files SET fp_method='unreadable', last_seen_scan=? WHERE substr(path, 1, ?)=? AND present=1",
+                        (scan_id, len(full) + 2, full + "::"))
+            con.execute("DELETE FROM file_text WHERE substr(path, 1, ?)=?", (len(full) + 2, full + "::"))
             return
         with z:
             # the archive's own limits (entries, total size, compression) admit it; a member too large to read for text

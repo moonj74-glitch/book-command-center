@@ -370,5 +370,27 @@ class TextNamesInAPacketAreUnique(Library):
         self.assertEqual(len(texts), len(set(texts)))
 
 
+class ADamagedZipKeepsItsDocuments(Library):
+    """Defect 11: a zip that could not be opened (damaged, half-synced) had its indexed documents marked gone and was
+    not named among the files that could not be read."""
+
+    def test_named_and_its_documents_are_not_gone(self):
+        z = self.book / "EXB Pack2.zip"
+        with zipfile.ZipFile(z, "w") as zf:
+            zf.writestr("EXB Ch2v1 - Two.txt", "Chapter two text")
+        self.scan()
+        rev = self.row("EXB Ch2v1 - Two.txt")["changed_rev"]
+        data = z.read_bytes()
+        z.write_bytes(data[:len(data) // 2])
+        os.utime(z, (time.time() + 5,) * 2)
+        s = self.scan()
+        self.assertTrue(any(str(z) in u for u in s["unreadable"]), s["unreadable"])
+        self.assertEqual(s["missing"], 0)
+        r = self.row("EXB Ch2v1 - Two.txt")
+        self.assertEqual(r["present"], 1)
+        self.assertEqual(r["changed_rev"], rev)
+        self.assertIsNone(self.text("EXB Ch2v1 - Two.txt"))      # not the damaged zip's text
+
+
 if __name__ == "__main__":
     unittest.main()
