@@ -231,5 +231,35 @@ class WordTextBoxesAreReadOnce(unittest.TestCase):
         self.assertIn("text box", reading.EXTRACTION_NOTE[".docx"])
 
 
+class ChangesForOneBookIncludeItsReviewRecords(Library):
+    """Defect 6: /api/changes?book=CODE kept only events whose target was CODE or "CODE ...", leaving out the book's
+    clearance events (issues "EXB-0001", rounds "round N", import conflicts "finding EXB-0001 · ...")."""
+
+    def test_clearance_events_are_listed_for_their_book_only(self):
+        from bookcc import resume
+        self.con.execute("INSERT INTO books(code,title,stage) VALUES('E_B','Underscore book','Chapter work and development')")
+        p = {"schema_version": 3, "book": "EXB", "round": {"key": "r1", "kind": "other", "purpose": "p",
+                                                         "expected_reviewers": ["GPT"]},
+             "issues": [{"key": "i1", "finding": "Typo on p1", "category": "mechanical"}]}
+        clearance.import_findings(self.con, "EXB", p)
+        rev = db.revision(self.con)
+        clearance.record_review(self.con, 1, "GPT", coverage="complete", key="rv1")
+        clearance.update_issue(self.con, "EXB-0001", {"status": "rejected-with-reason", "disposition": "not a typo"})
+        clearance.close_round(self.con, 1)
+        from bookcc import access
+        access.set_hold(self.con, "EXB", "C1", "waiting for the new chapter")
+        p["issues"][0]["finding"] = "Typo on page 1"
+        clearance.import_findings(self.con, "EXB", p)
+        cid = clearance.open_conflicts(self.con, "EXB")[0]["id"]
+        clearance.resolve_conflict(self.con, cid, "keep", "the first wording stands")
+        got = [(e["action"], e["target"]) for e in resume.changes(self.con, rev, code="EXB")["events"]]
+        everything = [(e["action"], e["target"]) for e in resume.changes(self.con, rev)["events"]]
+        self.assertEqual(got, everything)
+        for t in ("round 1", "EXB-0001", "finding EXB-0001 · finding", "EXB", "EXB C1"):
+            self.assertIn(t, [x[1] for x in got])
+        self.assertEqual(resume.changes(self.con, rev, code="EXC")["events"], [])
+        self.assertEqual(resume.changes(self.con, rev, code="E_B")["events"], [])     # no wildcard
+
+
 if __name__ == "__main__":
     unittest.main()

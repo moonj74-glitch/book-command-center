@@ -14,8 +14,13 @@ MAX_FILES = 1000
 def _book_events(con, since, until, code):
     q, args = "SELECT * FROM events WHERE id>? AND id<=?", [since, until]
     if code:
-        q += " AND (target=? OR target LIKE ?)"
-        args += [code, code + " %"]
+        # the book itself, its parts ("CODE C3"), and its review records: issues (CODE-0001), rounds ("round N") and
+        # import conflicts ("finding CODE-0001 · field"). Compared exactly, never with LIKE (_ and % are wildcards there).
+        q += (" AND (target=? OR substr(target, 1, ?)=?"
+              " OR target IN (SELECT issue_id FROM issues WHERE code=?)"
+              " OR target IN (SELECT 'round ' || id FROM rounds WHERE code=?)"
+              " OR target IN (SELECT kind || ' ' || target || ' · ' || field FROM import_conflicts WHERE code=?))")
+        args += [code, len(code) + 1, code + " ", code, code, code]
     return con.execute(q + " ORDER BY id LIMIT ?", args + [MAX_EVENTS + 1]).fetchall()
 
 
