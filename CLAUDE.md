@@ -22,7 +22,7 @@ The stack is Python stdlib only: SQLite with FTS5, an `http.server` dashboard at
 
 0.4.2 is the merge of the two, with every test from both. See the README's "New in 0.4.2". It was built and tested in a cloud session (Linux) that could not reach the PC.
 
-**On Jason's PC:** the live program still identified itself as 0.3.1 on Oct 18 (GPT's inspection). Its database had 35 books, 1,112 file records, two accepted versions and no holds table: a database from before 0.3 that 0.3.1's code never opened. The version string alone is not evidence of a complete upgrade. Treat installation as unfinished until the installed copy and its data are checked, and never infer a live installation from tests of an isolated copy. Install with **Install or Update.bat** from the unzipped 0.4.2 release (see Next steps).
+**On Jason's PC:** unverified. The live program identified itself as 0.3.1 on Oct 18 (GPT's inspection; a pre-0.3 database with 35 books, 1,112 file records, two accepted versions). Packages 0.4.2 to 0.4.7 were delivered, but no installation on the PC has been confirmed since. Never infer a live installation from tests of an isolated copy; ask what the installer window said (`data\install-log.txt`).
 
 **History:** 0.3.1 as received → 0.3.2 (repairs, Oct 16) → 0.4.0 (Oct 18, not installed) → two different 0.4.1 builds (Claude's, Oct 19; GPT's, Oct 18; neither installed) → 0.4.2 (Oct 21, their merge) → 0.4.3 (Oct 31, the dashboard) → 0.4.4 (Nov 1, robustness on the PC) → 0.4.5 (Nov 6, joined with the GitHub security and checker work) → 0.4.6 (Nov 6, the whole program in the repository; repairs) → 0.4.7 (Nov 13, Windows rollback repair). The zip has no `.git` folder: start a fresh repository from it (`git init`).
 
@@ -115,7 +115,7 @@ Design points to keep:
 | `resume.py` (0.4) | `/api/resume` (compact task answer, next eligible action) and `/api/changes` (since a revision, paged) |
 | `install.py` (0.4) | **Install or Update.bat**: in-use check, proven backup (database copy, vault, config, program files), program-file copy, old code in `bookcc`/`tests` taken out (kept in the backup), the installed copy's own check on a spare port, the tests, automatic rollback; asks before making a new empty install (`--new` skips the question); `--restore ZIP` |
 
-**Tests:** `py -3 -m unittest discover -s tests -t .` (or **Run Tests.bat**). 0.4.6: 243 tests with the private files present (6 skipped: two need a real Publishing Checker, `PUBLISHING_CHECKER_DIR`; the rest Windows-only); on a clean checkout of the repository, those needing the private catalog are skipped with the reason. Python 3.8 or later: run on 3.8 and 3.13 (Linux), and on Windows by `.github/workflows/tests.yml`.
+**Tests:** `py -3 -m unittest discover -s tests -t .` (or **Run Tests.bat**). 0.4.7: 261 tests with the private files present (6 skipped: two need a real Publishing Checker, `PUBLISHING_CHECKER_DIR`; the rest Windows-only) and 135 on a clean checkout of the repository, where those needing the private catalog are skipped with the reason. Python 3.8 or later: run on 3.8 and 3.13 (Linux), and on Windows by `.github/workflows/tests.yml`.
 
 - The fixture rebuilds the real folder listings in `tests/pilot-listings/`: HIM, NSHAA, TEM, WSW, plus MOC as the non-pilot book.
 - `tests/test_access.py` holds the 0.3 acceptance tests.
@@ -156,34 +156,20 @@ Design points to keep:
 - Each manuscript gets a 5–8 AI review (ChatGPT, Claude, Perplexity, Meta, DeepSeek...).
 - He forwards GPT's code reviews. Implement them surgically and test.
 
-## Next steps (as of Oct 19, 2026)
+## Next steps (as of Nov 15, 2026)
 
-1. **Install 0.4.2 on the PC.** Close BCC, unzip `Book-Command-Center-0.4.2.zip` anywhere (it makes a folder `Book Command Center 0.4.2`, so it can't overwrite the live one by accident), and double-click **Install or Update.bat** in it. It:
-   - stops if BCC is running;
-   - backs up and proves the database, vault, `config.json` and program files;
-   - replaces only program files, and takes out old code an earlier version left in `bookcc` and `tests`;
-   - runs the installed copy's own check (version, records, real API requests) and the full test suite on Windows;
-   - rolls back by itself on any failure.
-
-   Its log is `data\install-log.txt`.
+1. **Jason's PC test of 0.4.7** (delivered Nov 13, `Book-Command-Center-0.4.7.zip`): unzip, run **Install or Update.bat**, then
+   **Start Book Command Center.bat**. Success: the window ends "Done. Book Command Center 0.4.7 is installed" and Today shows his books
+   and accepted chapters. The installer backs up first and rolls back by itself; its log is `data\install-log.txt`.
    - A cloud session can reach the PC only when it is linked to Jason's computer through the Claude desktop app.
-   - The installer looks for Python at `%LOCALAPPDATA%\Python\pythoncore-3.14-64\python.exe` (the one GPT used), then `py -3`, then `python`.
-   - After installing, the first **Start Book Command Center.bat** scans every book; that is the first real scan of the catalog.
-2. **Verify real folders.** Done by name on Oct 16: every one of Jason's real iCloud and Moon Book folder names was run through the folder check.
-   - The seed now registers 53 folders, all found on his disk. Stale names were fixed: JTF1's Dropbox folder, and WPB's iCloud "Women Warriors", which isn't on disk.
-   - Two suggestions are left for Jason: JTF1 ← iCloud "The Jesus They Forgot" (the series folder?) and WSGL ← iCloud "When science gets lucky".
-   - Still without a folder: CLAIR (probably iCloud "Investigate Psychic Predictions"), WCM (probably iCloud "Practical Magic"), MEM, SOP. Jason confirms these.
-   - Still to do on the PC: the first real scan of every book.
-3. **Run the retrieval test** (Handoffs page). Each cloud AI must report the code in `RETRIEVAL TEST.txt` from the Dropbox handoff folder. Dropbox is the chosen route; packets uploaded by hand are the fallback.
-4. **The milestone GPT set:**
-   - one previously unscanned book retrieved by an AI, manuscript plus its reviews, through a packet or the API
-   - then verify the whole catalog
-5. **Still pending from before:**
-   - WSW pilot acceptance and checker run: Mv1 plus the newest chapter files, recorded as "Jason's instruction in chat, Oct 8"
-   - WS source-clearance pilot: convert the real WS reviews to a schema 3 findings file and import it twice, proving no duplicates, conflicts kept, and that incomplete reviews give no "complete" verdict
-   - cleanup list items waiting for Jason's go
-6. **Done in 0.4 to 0.4.2:** work receipts (the bounded write path for AIs), resume, paged reads, reuse and changes.
-7. **Later (not in 0.4):** findings submitted by AIs straight into the issue list (they still come in through Jason's import). No background automation, hosting or paid services.
+   - After installing, the first start scans every book: the first real scan of the catalog.
+2. **Branches and PRs** (github.com/moonj74-glitch/book-command-center): draft PR #2 (`reconcile/0.4.5-dashboard-on-security`, 0.4.6,
+   includes PR #1) is waiting for Jason; `claude/bcc-0.4.7-polish` (0.4.7) builds on it. Nothing is merged into `main` without his say.
+3. **Folders** (from Oct 16): two suggestions wait for Jason (JTF1 ← iCloud "The Jesus They Forgot"; WSGL ← iCloud "When science gets
+   lucky"); still without a folder: CLAIR, WCM, MEM, SOP.
+4. **Then, on the PC:** the retrieval test (Handoffs page), the WSW pilot acceptance and checker run, the WS source-clearance pilot
+   (import a schema 3 findings file twice), and the cleanup items waiting for Jason's go.
+5. **Later (not planned):** findings submitted by AIs straight into the issue list. No background automation, hosting or paid services.
 
 ## Book codes added after the Oct 5 catalog (seed)
 
