@@ -261,5 +261,36 @@ class ChangesForOneBookIncludeItsReviewRecords(Library):
         self.assertEqual(resume.changes(self.con, rev, code="E_B")["events"], [])     # no wildcard
 
 
+class AChangedInputSendsTheAIToJason(Library):
+    """Defect 7: when a supporting (not required) input changed after the assignment, every receipt failed validation
+    for good, while resume kept saying do_assignment and then fix_and_resubmit_receipt."""
+
+    def test_the_next_step_is_ask_jason(self):
+        from bookcc import assign, resume
+        make_docx(self.book / "EXB Mv1 - Example Book One.docx", ["Chapter 1", "manuscript text " * 50])
+        (self.book / "Reviews").mkdir()
+        review = self.book / "Reviews" / "GPT review.docx"
+        make_docx(review, ["DOCX REVIEW TEXT"])
+        self.scan()
+        aid = assign.create(self.con, "EXB", "review", "Claude", "Review the book")["id"]
+        card = assign.card(self.con, aid)
+        self.assertEqual(resume.resume(self.con, "EXB", ai="Claude")["next_eligible_action"]["action"], "do_assignment")
+        self.assertIn(False, [i["required"] for i in card["inputs"]])
+        make_docx(review, ["DOCX REVIEW TEXT, edited"])
+        os.utime(review, (time.time() + 10,) * 2)
+        self.scan()
+        nxt = resume.resume(self.con, "EXB", ai="Claude")["next_eligible_action"]
+        self.assertEqual(nxt["action"], "ask_jason")
+        self.assertIn("an input changed after the assignment", nxt["why"])
+        ms = [i for i in card["inputs"] if i["need"] == "manuscript"][0]
+        out = assign.submit(self.con, {"assignment": aid, "ai": "Claude", "token": card["receipt"]["token"],
+                                       "rules_version": assign.RULES_VERSION,
+                                       "output": {"name": "review.md", "text": "My review"},
+                                       "coverage": [{"ref": ms["ref"], "sha256": ms["sha256"], "whole": True}],
+                                       "claims": {"complete": True}})
+        self.assertEqual(out["state"], "failed")                  # validation is not loosened
+        self.assertEqual(resume.resume(self.con, "EXB", ai="Claude")["next_eligible_action"]["action"], "ask_jason")
+
+
 if __name__ == "__main__":
     unittest.main()

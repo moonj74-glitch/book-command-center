@@ -195,6 +195,12 @@ def _next(out, a, na, ai, waiting, failed) -> dict:
     if a and a["state"] == "open":
         if out["inputs_state"] == "blocked":
             return {"action": "ask_jason", "why": "Assignment A%d can't be done: a required input is unavailable." % a["id"]}
+        changed = [c for c in out["inputs"] if c.get("now")]
+        if changed:
+            # validation refuses every receipt for it now (assign.validate, step 1): doing or resubmitting can't succeed
+            return {"action": "ask_jason", "assignment": a["id"],
+                    "why": "an input changed after the assignment; Jason decides whether to reassign: "
+                    + ", ".join(f"{c['ref']} {c.get('name') or ''} ({c['now']})".replace("  ", " ") for c in changed[:8])}
         mine = [f for f in failed if f["assignment"] == a["id"]]
         if mine:
             return {"action": "fix_and_resubmit_receipt", "assignment": a["id"], "receipt": mine[-1]["receipt"],
