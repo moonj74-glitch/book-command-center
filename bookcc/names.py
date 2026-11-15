@@ -163,7 +163,7 @@ class NameReader:
         if not m or m.group("code") not in self.codes:
             return False
         p.book, p.book_source = self.codes[m.group("code")], "code"
-        p.unit = m.group("unit")
+        p.unit = re.sub(r"^(C|IL)0+(?=\d)", r"\1", m.group("unit"))     # "C04" is C4, as the legacy patterns read it
         if m.group("v"):
             p.version = int(m.group("v"))
             p.version_label = f"{p.unit}v{p.version}"                    # "Mv1", "C4v2": never a bare "v1"

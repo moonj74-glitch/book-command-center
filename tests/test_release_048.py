@@ -427,5 +427,17 @@ class TheChangedCountCountsChanges(Library):
             self.assertEqual(self.scan()["changed"], 1)       # a real change still counts, once
             self.assertEqual(self.scan()["changed"], 0)
 
+class AStandardUnitWithALeadingZero(Library):
+    """names.py: a standard name with a leading zero in its unit ("EXB C04v2 - Title") is C4, as legacy names read it."""
+
+    def test_c04_is_c4(self):
+        from bookcc.names import NameReader
+        reader = NameReader(db.book_reader_rows(self.con))
+        p = reader.read("EXB C04v2 - Four.docx")
+        self.assertEqual((p.unit, p.version_label, p.standard), ("C4", "C4v2", True))
+        self.assertEqual(reader.read("EXB C10v1 - Ten.docx").unit, "C10")
+        self.assertEqual(reader.read("EXB IL02 - Plate.docx").unit, "IL2")
+
+
 if __name__ == "__main__":
     unittest.main()
