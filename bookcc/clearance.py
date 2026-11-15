@@ -185,7 +185,7 @@ def _manuscript_sha(con, code, ms: dict):
 
 
 def create_round(con, code, kind, purpose, reviewers, manuscript=None, prompt=None, note=None, key=None,
-                 parts=None, who="Jason"):
+                 parts=None, who="Jason", commit=True):
     """manuscript: {'file','version','sha256'} or None to freeze the currently accepted manuscript."""
     from .logic import expected_parts
     if manuscript is None:
@@ -210,12 +210,13 @@ def create_round(con, code, kind, purpose, reviewers, manuscript=None, prompt=No
                        json.dumps(reviewers), prompt, now(), note, key, json.dumps(parts)))
     log(con, who, "opened review round", code, after=f"{kind}: {', '.join(reviewers)}",
         note=None if sha else "No manuscript fingerprint recorded for this round")
-    con.commit()
+    if commit:
+        con.commit()
     return cur.lastrowid
 
 
 def record_review(con, round_id, reviewer, file_name=None, file_sha=None, scope=None, coverage=None, note=None,
-                  parts_covered=None, key=None, who="Jason"):
+                  parts_covered=None, key=None, who="Jason", commit=True):
     key = key or file_sha or _h(round_id, reviewer, file_name or now())
     owner = con.execute('SELECT code FROM rounds WHERE id=?', (round_id,)).fetchone()
     if not owner:
@@ -226,14 +227,16 @@ def record_review(con, round_id, reviewer, file_name=None, file_sha=None, scope=
         for field, val in (("reviewer", reviewer), ("file_name", file_name), ("file_sha", file_sha), ("coverage", coverage)):
             if val is not None:
                 _conflict(con, code, "review", key, field, old[field], val, old['id'])
-        con.commit()
+        if commit:
+            con.commit()
         return key
     con.execute("INSERT INTO reviews(round_id,reviewer,file_name,file_sha,scope,coverage,received,note,parts_covered,review_key)"
                 " VALUES(?,?,?,?,?,?,?,?,?,?)",
                 (round_id, reviewer, file_name, file_sha, scope, coverage, now(), note,
                  json.dumps(parts_covered or []), key))
     log(con, who, "recorded review", f"round {round_id}", after=f"{reviewer} ({coverage or 'coverage not stated'})")
-    con.commit()
+    if commit:
+        con.commit()
     return key
 
 
@@ -418,6 +421,18 @@ def _csv_payload(text):
     return {"issues": [findings[k] for k in order]}
 
 
+def _check_types(where, obj, texts, lists):
+    """Fields that must be text (or absent), and fields that must be lists of text (or absent)."""
+    for f in texts:
+        if obj.get(f) is not None and not isinstance(obj[f], str):
+            raise ValueError(f"{where}: '{f}' must be text (in quotes), not {type(obj[f]).__name__}. Nothing was imported.")
+    for f in lists:
+        v = obj.get(f)
+        if v is not None and not (isinstance(v, list) and all(isinstance(x, (dict if f == "observations" else str)) for x in v)):
+            kind = "objects" if f == "observations" else "text items"
+            raise ValueError(f"{where}: '{f}' must be a list of {kind}. Nothing was imported.")
+
+
 def _check_payload(payload):
     """The whole file is checked before anything is recorded, so a file that is refused leaves nothing behind
     (not its round, not its reviews, not its first findings)."""
@@ -428,10 +443,35 @@ def _check_payload(payload):
         raise ValueError("'round' must be an object. Nothing was imported.")
     if any(not isinstance(rv, dict) for rv in payload.get("reviews") or []):
         raise ValueError("Each review must be an object. Nothing was imported.")
+    rnd = payload.get("round") or {}
+    _check_types("'round'", rnd, ("key", "kind", "purpose", "prompt", "manuscript_file"),
+                 ("expected_reviewers", "reviewers", "parts"))
+    if rnd.get("manuscript") is not None:
+        if not isinstance(rnd["manuscript"], dict):
+            raise ValueError("'round' → 'manuscript' must be an object. Nothing was imported.")
+        _check_types("'round' → 'manuscript'", rnd["manuscript"], ("file", "sha256"), ())
+        if rnd["manuscript"].get("version") is not None and (isinstance(rnd["manuscript"]["version"], bool) or not
+                                                            isinstance(rnd["manuscript"]["version"], (str, int, float))):
+            raise ValueError("'round' → 'manuscript' → 'version' must be text. Nothing was imported.")
+    for n, rv in enumerate(payload.get("reviews") or [], 1):
+        _check_types(f"review {n}", rv, ("key", "reviewer", "file", "sha256", "scope", "coverage", "note"), ("parts_covered",))
     bad = []
     for n, item in enumerate(payload.get("issues") or [], 1):
         if not isinstance(item, dict):
             raise ValueError(f"Finding {n} is not an object. Nothing was imported.")
+        _check_types(f"finding {n}", item, FINDING_FIELDS + ("key", "question"), ("reviewers", "observations"))
+        if item.get("source") is not None:
+            if not isinstance(item["source"], dict):
+                raise ValueError(f"finding {n} → 'source' must be an object. Nothing was imported.")
+            _check_types(f"finding {n} → 'source'", item["source"], ("title", "author", "edition", "locator"), ())
+        routes = item.get("digital_routes")
+        if routes is not None and not isinstance(routes, str):
+            _check_types(f"finding {n}", item, (), ("digital_routes",))
+        for m, o in enumerate(item.get("observations") or [], 1):
+            if not isinstance(o, dict):
+                raise ValueError(f"finding {n} → observation {m} is not an object. Nothing was imported.")
+            _check_types(f"finding {n} → observation {m}", o,
+                         ("key", "review_key", "reviewer", "observation", "review_locator", "remedy", "review_file"), ())
         if not (item.get("finding") or "").strip():
             continue
         cat = item.get("category") or "editorial"
@@ -465,6 +505,16 @@ def import_findings(con, code, payload, round_id=None, who="Claude (import)") ->
             raise ValueError("A CSV has no round information. Choose the review round it belongs to before importing.")
         if not con.execute("SELECT 1 FROM rounds WHERE id=? AND code=?", (round_id, code)).fetchone():
             raise ValueError("That round does not belong to this book.")
+    try:
+        out = _import(con, code, payload, round_id, who)
+    except BaseException:
+        con.rollback()                      # all or nothing: a refused file leaves no round, review or finding behind
+        raise
+    con.commit()
+    return out
+
+
+def _import(con, code, payload, round_id, who):
     conflicts_before = con.execute("SELECT COUNT(*) FROM import_conflicts WHERE code=? AND status='open'", (code,)).fetchone()[0]
     rnd = payload.get("round")
     if rnd and not round_id:
@@ -486,14 +536,15 @@ def import_findings(con, code, payload, round_id=None, who="Claude (import)") ->
         round_id = existing["id"] if existing else create_round(
             con, code, rnd.get("kind") or "other", rnd.get("purpose"),
             rnd.get("expected_reviewers") or rnd.get("reviewers") or [], manuscript=ms, prompt=rnd.get("prompt"),
-            key=key, parts=rnd.get("parts"), who=who)
+            key=key, parts=rnd.get("parts"), who=who, commit=False)
     if round_id and not con.execute('SELECT 1 FROM rounds WHERE id=? AND code=?', (round_id, code)).fetchone():
         raise ValueError('That review round does not belong to this book.')
     if not round_id and payload.get("issues"):
         raise ValueError("Findings must belong to a review round: include a 'round' section or choose a round.")
     for rv in payload.get("reviews") or []:
         record_review(con, round_id, rv.get("reviewer"), rv.get("file"), rv.get("sha256"), rv.get("scope"),
-                      rv.get("coverage"), rv.get("note"), rv.get("parts_covered"), key=rv.get("key"), who=who)
+                      rv.get("coverage"), rv.get("note"), rv.get("parts_covered"), key=rv.get("key"), who=who,
+                      commit=False)
     out = {"round_id": round_id, "created": [], "already": [], "observations_added": [], "downgraded": [],
            "conflicted": [], "conflicts": 0, "unlinked": 0}
     for item in payload.get("issues") or []:
@@ -523,7 +574,6 @@ def import_findings(con, code, payload, round_id=None, who="Claude (import)") ->
         after=f"{len(out['created'])} new, {len(out['already']) + len(out['observations_added']) + len(out['conflicted'])} already recorded, "
               f"{len(out['downgraded'])} downgraded, {out['conflicts']} conflict(s), {out['unlinked']} observation(s) without a review link",
         note="Import records review evidence only. It accepts nothing, authorizes no repair and changes no stage.")
-    con.commit()
     return out
 
 

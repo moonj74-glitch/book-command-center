@@ -14,7 +14,7 @@ from unittest import mock
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
 
-from bookcc import db, scan, seed                 # noqa: E402
+from bookcc import clearance, db, scan, seed      # noqa: E402
 from tests.fixture import make_docx               # noqa: E402
 
 
@@ -127,6 +127,48 @@ class AMissingRootSpelledDifferently(Library):
         r = self.row("EXB Ch1v1 - One.docx")
         self.assertEqual(r["present"], 1)
         self.assertNotEqual(r["change_kind"], "gone")
+
+
+class ARefusedFindingsFileLeavesNothing(Library):
+    """Defect 3: the importer's round and reviews were committed as they were made, so a file refused later (here a
+    severity written as a number) left its round and its reviews in the record."""
+
+    def counts(self):
+        return [self.con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0] for t in ("rounds", "reviews", "issues", "events")]
+
+    def payload(self, **issue):
+        return {"schema_version": 3, "book": "EXB",
+                "round": {"key": "r2", "kind": "other", "purpose": "q", "expected_reviewers": ["GPT"]},
+                "reviews": [{"key": "rv1", "reviewer": "GPT", "coverage": "complete"}],
+                "issues": [dict({"key": "i2", "finding": "Typo", "category": "mechanical"}, **issue)]}
+
+    def test_a_wrong_type_is_refused_whole_with_a_plain_message(self):
+        before = self.counts()
+        for bad in ({"severity": 2}, {"unit": 4}, {"observations": "GPT said so"}, {"source": "a book"},
+                    {"digital_routes": [1, 2]}):
+            with self.assertRaises(ValueError) as cm:
+                clearance.import_findings(self.con, "EXB", self.payload(**bad))
+            self.assertIn("Nothing was imported", str(cm.exception))
+            self.assertEqual(self.counts(), before, bad)
+        p = self.payload()
+        p["reviews"][0]["coverage"] = True
+        with self.assertRaises(ValueError):
+            clearance.import_findings(self.con, "EXB", p)
+        self.assertEqual(self.counts(), before)
+        self.assertEqual(len(clearance.import_findings(self.con, "EXB", self.payload(severity="low"))["created"]), 1)
+
+    def test_any_error_while_writing_rolls_the_whole_file_back(self):
+        before = self.counts()
+        with mock.patch.object(clearance, "add_issue", side_effect=RuntimeError("disk trouble")):
+            with self.assertRaises(RuntimeError):
+                clearance.import_findings(self.con, "EXB", self.payload())
+        self.assertEqual(self.counts(), before)
+
+    def test_rounds_and_reviews_made_on_their_own_are_still_saved(self):
+        rid = clearance.create_round(self.con, "EXB", "other", "p", ["GPT"])
+        clearance.record_review(self.con, rid, "GPT", coverage="complete")
+        self.con.rollback()
+        self.assertEqual(self.counts()[:2], [1, 1])
 
 
 if __name__ == "__main__":
