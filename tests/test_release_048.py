@@ -348,5 +348,27 @@ class LargeOriginalsGoIntoPackets(Library):
         self.assertIn("Manuscript not copied into the packet", r["summary"]["text"])
 
 
+class TextNamesInAPacketAreUnique(Library):
+    """Defect 10: "GPT review.docx" and "GPT review.txt" in one subfolder both wrote text/reviews/GPT review.md, so
+    packet.json pointed one entry at the other's text."""
+
+    def test_each_entry_points_at_its_own_text(self):
+        from bookcc import handoff
+        make_docx(self.book / "EXB Mv1 - Example Book One.docx", ["Chapter 1", "manuscript text"])
+        (self.book / "Reviews").mkdir()
+        make_docx(self.book / "Reviews" / "GPT review.docx", ["DOCX REVIEW TEXT"])
+        (self.book / "Reviews" / "GPT review.txt").write_text("TXT REVIEW TEXT", encoding="utf-8")
+        self.scan()
+        r = handoff.create(self.con, self.cfg, "EXB", "review")
+        folder = Path(r["path"])
+        manifest = json.loads((folder / "packet.json").read_text(encoding="utf-8"))
+        for entries in (r["files"], manifest["files"]):
+            got = {e["name"]: (folder / e["text"]).read_text(encoding="utf-8") for e in entries
+                   if e["name"] and e["name"].startswith("GPT review")}
+            self.assertEqual(got, {"GPT review.docx": "DOCX REVIEW TEXT", "GPT review.txt": "TXT REVIEW TEXT"})
+        texts = [e["text"] for e in manifest["files"] if e.get("text")]
+        self.assertEqual(len(texts), len(set(texts)))
+
+
 if __name__ == "__main__":
     unittest.main()

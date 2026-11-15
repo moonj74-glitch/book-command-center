@@ -277,7 +277,7 @@ def _fill(con, cfg, code, tm, folder, work) -> list:
         if paras:
             tdir = work / "text" / sub
             tdir.mkdir(parents=True, exist_ok=True)
-            tname = os.path.splitext(oname)[0] + ".md"
+            tname = oname + ".md"            # "GPT review.docx.md": never the same as "GPT review.txt"'s text
             (tdir / tname).write_text("\n\n".join(paras), encoding="utf-8")
             e["text"] = f"text/{sub}/{tname}"
         entries.append(e)
