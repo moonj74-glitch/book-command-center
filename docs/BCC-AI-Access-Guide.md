@@ -1,4 +1,4 @@
-# Book Command Center: AI Access Guide (version 0.4.8)
+# Book Command Center: AI Access Guide (version 0.4.12)
 
 This guide is for the AIs that work on Jason Moon's books (ChatGPT, Claude, Perplexity and others). It explains how to get a book's actual files from the Book Command Center (BCC), how to resume work without rereading what hasn't changed, how to report finished work, and the rules that come with all of it.
 
@@ -163,6 +163,8 @@ An AI with a browser or shell on Jason's PC (Claude Desktop, Codex) can ask BCC 
 | `GET /api/book/CODE/access?task=review` | Each item the task needs, with its access status (also `finishing`, `research`, `drafting`) |
 | `GET /api/book/CODE/accepted/UNIT` | The accepted version of a part (`M` for the full manuscript): its record and the text of the exact accepted file |
 | `GET /api/book/CODE/accepted/UNIT/original` | The accepted file itself, checked against its fingerprint |
+| `GET /api/repair/RP<n>` | A surgical repair order from Jason: the base file and fingerprint, the paragraphs you may change, the protected ones, his acceptance checks, the rules, and the base paragraphs numbered. Change only those paragraphs; return the whole file and a CHANGES record. A change outside them blocks acceptance. |
+| `GET /api/research/CODE` | Each research dossier (named `RES`): the structure check (sections present, missing, heading only) and Jason's readiness decision, and whether that decision is for the file as it is now. Never the text; read a dossier with `/api/read`. The check is not a verification of the research. |
 | `GET /api/search?q=WORDS&book=CODE` | Matching chapters, research and reviews |
 | `GET /api/file/ID` | A file's record, access status and extracted text |
 | `GET /api/file/ID/original` | The original file. Refused, not downloaded, if it is online-only. Also refused if it was edited since the last scan, until a rescan records its new fingerprint. |

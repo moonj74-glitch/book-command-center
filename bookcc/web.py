@@ -13,7 +13,7 @@ import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import access, api, assign, clearance, handoff, logic, seed
+from . import access, api, assign, clearance, fidelity, handoff, logic, outputs, repair, research, seed
 from .db import STAGES, meta_get
 from .scan import scan
 
@@ -336,7 +336,7 @@ def book_page(code, msg=None, err=None):
               ("Open assignments", str(open_a)),
               ("Results for you", f"<a class='{'warn' if wait_n else ''}' href='/work?book={e(code)}#waiting'>{wait_n}</a>")]
     sections = [("parts", "Parts"), ("authority", "Folders and authority"), ("assignments", "Assignments"),
-                ("chapters", "Chapter list"), ("checker", "Publishing Checker"), ("clearance", "Clearance"), ("flags", "Flags"),
+                ("chapters", "Chapter list"), ("checker", "Publishing Checker"), ("outputs", "Outputs"), ("research", "Research"), ("clearance", "Clearance"), ("flags", "Flags"),
                 ("files", "All files")]
     out = [f"<p class='crumb'><a href='/'>Today</a> › {e(b['stage'])}</p>",
            f"<h1><span class='code'>{e(code)}</span>{e(b['title'])}</h1>",
@@ -411,6 +411,8 @@ def book_page(code, msg=None, err=None):
                    + (f"<br><span class='muted'>Incomplete because: {e('; '.join(probs))}</span>" if probs else "")
                    + f"<br><span class='muted'>{e(c['report_path'])}</span></div>")
     out.append("</div>")
+    out.append(_outputs_section(code))
+    out.append(_research_section(code))
     sm = clearance.summary(_con, code)
     verdict = f"<b class='{_vclass(sm)}'>{e(clearance.STATE_TEXT[sm['state']])}</b>"
     out.append(f"<h2 id='clearance'>Finishing and source clearance</h2><div class='card'>{verdict} "
@@ -428,6 +430,150 @@ def book_page(code, msg=None, err=None):
         out.append(file_table(files))
         out.append("</details>")
     return page(b["title"], "".join(out), msg, err)
+
+
+def _outputs_section(code):
+    """Word count, building the manuscript and listening ZIP from accepted parts, and their history (0.4.9). Read-only."""
+    r = outputs.readiness(_con, code)
+    out = ["<h2 id='outputs'>Outputs from accepted parts</h2><div class='card'>"
+           "<p class='small muted'>Built only from the parts you have accepted, in chapter-list order, and written to the program's own "
+           "<code>data\\outputs</code> folder (never to your book folders). Each output records the exact accepted version of every part. "
+           "When one of those parts changes, the output is marked <b>out of date</b> and any approval of it lapses. Building again "
+           "from unchanged parts reuses the same output.</p>"]
+    if r["parts"]:
+        rows = "".join(f"<tr><td>{p['ord']}</td><td><b>{e(logic.unit_label(p['unit']))}</b></td><td class='small'>{e(p['accepted']['src_name'])}</td>"
+                       f"<td class='num'>{'' if p['accepted']['words'] is None else format(p['accepted']['words'], ',')}</td></tr>"
+                       for p in r["parts"])
+        unknown = (f" <span class='warn small'>(not counted: {e(', '.join(r['words_unknown']))})</span>" if r["words_unknown"] else "")
+        out.append("<details><summary>Word count: <b>" + format(r["words"], ",") + "</b> words in " + str(len(r["parts"]))
+                   + f" accepted part(s){unknown}</summary><div class='tablewrap'><table><tr><th>#</th><th>Part</th><th>Accepted file</th>"
+                   f"<th>Words</th></tr>{rows}</table></div><p class='tiny muted'>Words are counted as at acceptance: the text read "
+                   "from the accepted file, split on spaces.</p></details>")
+    if r["problems"]:
+        out.append("<div class='small warn'><b>Not ready to build:</b><ul>" + "".join(f"<li>{e(x)}</li>" for x in r["problems"]) + "</ul></div>")
+    else:
+        out.append(f"{form('build_output', 'Build manuscript (.docx and .txt)', busy='Building…', code=code, kind='manuscript')} "
+                   f"{form('build_output', 'Build listening ZIP', light=True, busy='Building…', code=code, kind='listening_zip')}")
+    rows = outputs.listing(_con, code)
+    if rows:
+        out.append("<div class='tablewrap'><table><tr><th>Output</th><th>Built</th><th>File</th><th>State</th><th>Your approval</th></tr>")
+        for o, st in rows:
+            if st["current"]:
+                state = "<span class='badge ok'>current</span>"
+            else:
+                state = f"<span class='badge warn'>out of date</span><br><span class='tiny muted'>{e(st['why'])}</span>"
+            if st["approved"]:
+                appr = (f"<span class='ok'>approved {e(o['approved_at'][:16])}</span><br><span class='tiny muted'>{e(o['approved_note'])}</span>"
+                        + _post("withdraw_output", "<input name='note' placeholder='Why (optional)' size='16'> <button class='light'>Withdraw</button>",
+                                output=o["id"], code=code))
+            elif st["current"]:
+                appr = _post("approve_output", "<input name='note' placeholder='Note (optional)' size='16'> <button>Approve this file</button>",
+                             confirm=f"Approve O{o['id']}, this exact file (sha256 {o['file_sha256'][:12]})? It does not publish or send anything.",
+                             output=o["id"], code=code)
+            else:
+                appr = "<span class='muted small'>can't be approved: out of date</span>"
+            if o["lapsed"]:
+                appr += f"<br><span class='tiny muted'>{e(o['lapsed'])}</span>"
+            left = json.loads(o["left_out"] or "[]")
+            if left:
+                state += "<br><span class='tiny warn'>Not carried over: " + e(" ".join(left)) + "</span>"
+            out.append(f"<tr><td><b>O{o['id']}</b> {e(outputs.KINDS.get(o['kind'], o['kind']))}</td><td class='small'>{e(o['created_at'][:16])}</td>"
+                       f"<td class='small'>{e(os.path.basename(o['path']))}<br><span class='tiny muted'>sha256 {e(o['file_sha256'][:16])} · "
+                       f"{_size(o['size'])} · {format(o['words'] or 0, ',')} words</span></td><td>{state}</td><td>{appr}</td></tr>")
+        out.append("</table></div>")
+    found = fidelity.candidates(_con, code)
+    out.append("<h3>Source fidelity of files found</h3><p class='small muted'>Does a whole-book file found in your folders (an EPUB, "
+               "PDF or manuscript) carry the text of your accepted parts, every paragraph, in order? An EPUB with an older "
+               "chapter fails. Checking changes nothing.</p>")
+    out.append("<ul class='small'>" + "".join(
+        f"<li>{e(f['name'])} <span class='tiny muted'>{e(logic.fmt_time(f['mtime']))} · sha256 {e((f['sha256'] or '')[:12])}</span> "
+        f"<a href='/book/{e(code)}/fidelity/{f['id']}'>Check source fidelity</a></li>" for f in found) + "</ul>"
+               if found else "<p class='small muted'>No EPUB, PDF or whole manuscript was found for this book at the last scan.</p>")
+    out.append("</div>")
+    return "".join(out)
+
+
+def fidelity_page(code, file_id):
+    """Source fidelity of one whole-book file (0.4.12). Read-only."""
+    f = _con.execute("SELECT * FROM files WHERE id=? AND book=?", (file_id, code)).fetchone()
+    if not f:
+        return page("Not found", f"<div class='empty'>No such file for this book. <a href='/book/{e(code)}#outputs'>Back to {e(code)}</a></div>")
+    c = fidelity.check(_con, f)
+    cls = {"matches": "ok", "differs": "bad"}.get(c["state"], "warn")
+    out = [f"<p class='crumb'><a href='/'>Today</a> › <a href='/book/{e(code)}#outputs'>{e(code)}</a> › Source fidelity</p>",
+           f"<h1><span class='code'>{e(code)}</span>Source fidelity</h1>",
+           f"<div class='card'><b>{e(f['name'])}</b><br><span class='small muted'>{e(f['path'])}<br>sha256 {e(f['sha256'] or '')}</span>"
+           f"<p><span class='badge {cls}'>{e(fidelity.STATE_TEXT[c['state']])}</span></p>"
+           + ("" if c["state"] in ("matches", "minor") else f"<p class='small'>{e(c['why'])}</p>")
+           + f"<p class='tiny muted'>{e(c['limits'])} Check version {c['check_version']}.</p></div>"]
+    if c["parts"]:
+        out.append("<div class='tablewrap'><table><tr><th>#</th><th>Part</th><th>Accepted file</th><th>In this file</th></tr>")
+        for p in c["parts"]:
+            pc = {"matches": "ok", "differs": "bad"}.get(p["state"], "warn")
+            det = ""
+            if p["other_version"]:
+                det += f"<br><span class='small bad'>Carries {e(p['other_version'])}, not the accepted version.</span>"
+            if p["differences"]:
+                det += (f"<details><summary class='tiny'>{len(p['differences'])} difference(s)</summary><ul class='tiny'>" + "".join(
+                    f"<li>{e(d['kind'])}<br><span class='muted'>accepted: {e(d['accepted'] or '(nothing)')}<br>"
+                    f"this file: {e(d['file'] or '(nothing)')}</span></li>" for d in p["differences"]) + "</ul></details>")
+            out.append(f"<tr><td>{p['ord']}</td><td><b>{e(logic.unit_label(p['unit']))}</b></td><td class='small'>{e(p['accepted_name'])}</td>"
+                       f"<td><span class='badge {pc}'>{e({'matches': 'same text', 'minor': 'punctuation differs', 'differs': 'differs'}[p['state']])}"
+                       f"</span>{det}</td></tr>")
+        out.append("</table></div>")
+    if c["extra"]:
+        out.append("<h2>Text in this file that is not in the accepted parts</h2><p class='small muted'>Usually the title page, contents, "
+                   "copyright or notes. It doesn't fail the check, but look at it: nothing else should be here.</p><ul class='small'>"
+                   + "".join(f"<li>{'before the first part' if x['after'] is None else 'after ' + e(logic.unit_label(x['after']))}: "
+                             f"{x['paragraphs']} paragraph(s)<br><span class='tiny muted'>{e(x['file'])}</span></li>" for x in c["extra"])
+                   + "</ul>")
+    return page(f"{code} source fidelity", "".join(out))
+
+
+def _research_section(code):
+    """Research dossiers (0.4.10): the structure check and Jason's readiness decision, side by side, never merged."""
+    ds = research.dossiers(_con, code)
+    out = ["<h2 id='research'>Research dossiers</h2><div class='card'><p class='small muted'>Files named <code>RES</code> "
+           "(for example <code>TEM C4 RES - Meteorites.md</code>). The <b>structure check</b> only looks for the seven sections, each "
+           "with a heading and something under it: " + e("; ".join(research.LABEL.values())) + ". It does not check the research "
+           "itself, or whether its sources were really read. Whether a dossier is ready for drafting is <b>your decision</b>, kept "
+           "for that exact file; if the file changes, the decision no longer counts. Each dossier is decided on its own: one ready "
+           "dossier doesn't make a chapter's research ready.</p>"]
+    if not ds:
+        out.append("<div class='empty'>No research dossiers found for this book.</div></div>")
+        return "".join(out)
+    out.append("<div class='tablewrap'><table><tr><th>Part</th><th>Dossier</th><th>Structure check</th><th>Your decision</th></tr>")
+    for x in ds:
+        f, c, d = x["file"], x["check"], x["decision"]
+        if c["state"] == "complete":
+            chk = "<span class='badge ok'>all sections present</span>"
+        elif c["state"] == "not_read":
+            chk = f"<span class='badge warn'>not read</span><br><span class='tiny muted'>{e(c['why'])}</span>"
+        else:
+            chk = "<span class='badge warn'>incomplete</span>" + "".join(
+                f"<br><span class='tiny warn'>{e(what)}: {e(', '.join(research.LABEL[k] for k in ks))}</span>"
+                for what, ks in (("Missing", c["missing"]), ("Heading only, or only a placeholder under it", c["empty"])) if ks)
+        dec = ""
+        if d:
+            r = d["row"]
+            when = f"<span class='tiny muted'>{e(r['at'][:16])}{' · ' + e(r['note']) if r['note'] else ''}</span>"
+            if d["current"]:
+                dec = f"<b class='{'ok' if r['decision'] == 'ready' else 'warn'}'>{e(research.DECISIONS[r['decision']])}</b> {when}"
+            else:
+                dec = (f"<span class='warn small'><b>Decision for an older version</b>: it no longer counts.</span><br>"
+                       f"<span class='muted small'>Then: {e(research.DECISIONS[r['decision']])}, structure {e(r['structure'])}.</span> {when}")
+            dec += _post("withdraw_research", "<button class='light'>Withdraw</button>", file=f["id"], code=code)
+        if f["sha256"]:
+            dec += _post("decide_research", "<select name='decision'><option value='ready'>Ready for drafting</option>"
+                         "<option value='not_ready'>Not ready</option></select> <input name='note' placeholder='Note' size='14'> "
+                         "<button>Record</button>", file=f["id"], code=code)
+        else:
+            dec += "<span class='muted small'>not read, so nothing to decide on yet</span>"
+        rev = (f" (revision {f['type_no']})" if (f["type_no"] or 1) > 1 else "") + (" · a newer revision exists" if x["newer_revision"] else "")
+        out.append(f"<tr><td>{e(logic.unit_label(f['unit']) if f['unit'] else '(whole book)')}</td>"
+                   f"<td class='small'>{e(f['name'])}{e(rev)}</td><td>{chk}</td><td>{dec}</td></tr>")
+    out.append(f"</table></div><p class='tiny'><a href='/api/research/{e(code)}'>The same as the AIs see it (JSON)</a></p></div>")
+    return "".join(out)
 
 
 def _post(action, inner, confirm=None, **hidden):
@@ -996,12 +1142,16 @@ def unit_page(code, unit, msg=None, err=None):
                    f"{form('unaccept', 'Withdraw acceptance', light=True, danger=True, code=code, unit=unit, confirm='Withdraw the acceptance of this part? The vault copy and the history are kept.')}</div>")
     else:
         out.append("<div class='card'>No version of this part has been accepted yet. Accepting copies that exact file into the program's vault, so the accepted text is kept even if the original changes.</div>")
+    order = repair.open_order(_con, code, unit)
+    out.append(_repair_section(code, unit, a, order))
     out.append("<h2>Candidate files</h2><p class='small muted'>Newest first. The program never decides which one is final: you do.</p><table>"
                "<tr><th>File</th><th>Where</th><th>Modified</th><th>Words</th><th>Version / tags</th><th>Accept</th></tr>")
     for f in sorted(u["candidates"], key=lambda f: -(f["mtime"] or 0)):
         same = a and f["sha256"] == a["sha256"]
         tags = ", ".join(json.loads(f["tags"] or "[]"))
         tag = " <span class='badge ok'>the accepted one</span>" if same else ""
+        if order and not same:
+            tag += _scope_badge(repair.check(_con, order, f))
         out.append(f"<tr><td><b>{e(f['name'])}</b>{tag}"
                    f"<div class='snip'>{e((f['first_line'] or '')[:160]) if f['first_line'] else ('online-only: listed, not read' if (f['fp_method'] or '').startswith('cloud') else '')}</div></td>"
                    f"<td class='path'>{e(f['root_kind'])}<br>{e(f['rel'])}</td><td class='small'>{e(logic.fmt_time(f['mtime']))}</td>"
@@ -1026,6 +1176,64 @@ def unit_page(code, unit, msg=None, err=None):
             out.append(f"<tr><td>{e(h['src_name'])}</td><td>{e(h['accepted_at'])}</td><td>{e(h['by'])}</td><td>{e(h['evidence'])}</td><td>{e(h['superseded_at'] or '')}</td></tr>")
         out.append("</table>")
     return page(f"{code} {unit}", "".join(out), msg, err)
+
+
+def _repair_section(code, unit, a, order):
+    """Surgical repair orders for one part (0.4.11, Plan v2 §5.7)."""
+    out = ["<h2 id='repair'>Surgical repair</h2><div class='card'>"]
+    if order:
+        out.append(f"<b>Repair order RP{order['id']} is open</b> <span class='small muted'>({e(order['created'][:16])})</span><br>"
+                   f"<span class='small'>Base: {e(order['base_name'])} (sha256 {e(order['base_sha256'][:12])}) · "
+                   f"may change paragraphs <b>{e(repair._spec(json.loads(order['allowed'])))}</b> · protected "
+                   f"<b>{e(repair._spec(json.loads(order['protected'])))}</b></span>"
+                   + (f"<br><span class='small'>Your acceptance checks (yours to make; BCC doesn't check them): {e(order['checks'])}</span>"
+                      if order["checks"] else "")
+                   + f"<br><span class='small muted'>While it is open, a new version of this part can be accepted only if every change "
+                   f"is inside the authorized paragraphs. Each candidate below shows its check. Give the repairing AI "
+                   f"<a href='/api/repair/{order['id']}'>/api/repair/{order['id']}</a> (the order, the rules and the base paragraphs numbered).</span>"
+                   + _post("cancel_repair", "<input name='note' placeholder='Why (needed)' size='18'> <button class='light'>Cancel the order</button>",
+                           repair=order["id"], code=code, unit=unit))
+    elif a:
+        paras, why = repair._paras(_con, f"A{a['id']}")
+        if paras:
+            rows = "".join(f"<tr><td class='num'>{i + 1}</td><td class='small'>{e(p[:140])}{'…' if len(p) > 140 else ''}</td></tr>"
+                           for i, p in enumerate(paras))
+            out.append("<p class='small muted'>Order a repair of the accepted version: name the paragraphs that may change and "
+                       "those that must not. While the order is open, only a version whose changes stay inside the authorized "
+                       "paragraphs can be accepted. The check compares text only (not formatting, notes or pictures).</p>"
+                       f"<details><summary>Paragraph numbers of the accepted text ({len(paras)})</summary><div class='tablewrap'>"
+                       f"<table>{rows}</table></div></details>"
+                       + _post("order_repair", "<input name='allowed' placeholder='May change, e.g. 12-14, 30' size='22'> "
+                               "<input name='protected' placeholder='Protected, e.g. 1-5' size='18'><br>"
+                               "<input name='checks' placeholder='Your acceptance checks' size='44'> "
+                               "<input name='note' placeholder='Note' size='14'> <button>Order the repair</button>",
+                               code=code, unit=unit))
+        else:
+            out.append(f"<span class='small muted'>The accepted text can't be read ({e(why)}), so a repair can't be ordered.</span>")
+    else:
+        out.append("<span class='small muted'>Accept a version first: a repair works from an exact accepted base.</span>")
+    past = _con.execute("SELECT * FROM repairs WHERE code=? AND unit=? AND state!='open' ORDER BY id DESC LIMIT 10", (code, unit)).fetchall()
+    if past:
+        out.append("<details><summary class='small'>Earlier repair orders</summary><ul class='small'>" + "".join(
+            f"<li>RP{r['id']} ({e(r['created'][:10])}): {e(r['state'])} {e((r['closed_at'] or '')[:16])}: {e(r['closed_note'] or '')}</li>"
+            for r in past) + "</ul></details>")
+    out.append("</div>")
+    return "".join(out)
+
+
+def _scope_badge(c):
+    cls = {"in_scope": "ok", "out_of_scope": "bad"}.get(c["state"], "warn")
+    out = f"<br><span class='badge {cls}'>repair check: {e(repair.STATE_TEXT[c['state']])}</span>"
+    if c["state"] in ("cannot_check", "unchanged"):
+        out += f" <span class='tiny muted'>{e(c['why'])}</span>"
+    if c["changes"]:
+        out += "<details><summary class='tiny'>" + f"{len(c['changes'])} change(s)</summary><ul class='tiny'>" + "".join(
+            f"<li class='{'' if x['in_scope'] else 'bad'}'>{e(x['kind'])}: {e(x['where'])}{'' if x['in_scope'] else ' (outside the order)'}"
+            f"<br><span class='muted'>before: {e(x['before'] or '(nothing)')}<br>after: {e(x['after'] or '(nothing)')}</span></li>"
+            for x in c["changes"]) + "</ul></details>"
+    out += ("<br><span class='tiny muted'>CHANGES record: " + (e(", ".join(c["changes_record"])) if c["changes_record"] else "none found")
+            + "</span>")
+    return out
 
 
 def _vclass(sm):
@@ -1452,6 +1660,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(physical_page((q.get("code") or [""])[0]))
                 if parts[0] == "book" and len(parts) == 3:
                     return self.send(unit_page(parts[1], parts[2], msg, err))
+                if parts[0] == "book" and len(parts) == 4 and parts[2] == "fidelity" and parts[3].isdigit():
+                    return self.send(fidelity_page(parts[1], int(parts[3])))
                 if parts[0] == "work" and len(parts) == 1:
                     return self.send(work_page(q, msg, err))
                 if parts[0] == "assignment" and len(parts) == 2 and parts[1].isdigit():
@@ -1549,6 +1759,12 @@ class Handler(BaseHTTPRequestHandler):
                                      scope=f.get("scope") or "Full text of this part",
                                      despite_hold=f.get("despite_hold") == "1")
                     return self.redirect(_with(back, msg=f"Accepted. Vault copy: {r['vault']}"))
+                if act == "order_repair":
+                    rid = repair.create(_con, f["code"], f["unit"], f.get("allowed"), f.get("protected"), f.get("checks"), f.get("note"))
+                    return self.redirect(_with(back, msg=f"Repair order RP{rid} made. Nothing was sent to any AI.") + "#repair")
+                if act == "cancel_repair":
+                    repair.cancel(_con, int(f["repair"]), f.get("note"))
+                    return self.redirect(_with(back, msg="Repair order cancelled.") + "#repair")
                 if act == "unaccept":
                     logic.unaccept(_con, f["code"], f["unit"], "withdrawn in dashboard", cfg=_cfg)
                     return self.redirect(_with(back, msg="Acceptance withdrawn (history kept)."))
@@ -1568,6 +1784,27 @@ class Handler(BaseHTTPRequestHandler):
                     r = logic.run_check(_con, _cfg, f["code"])
                     m = f"Publishing Checker: {r['result']}" + (f" (report: {r.get('report')})" if r.get("report") else "")
                     return self.redirect(_with(back, msg=m, err=r.get("message") or ("; ".join(r["problems"]) or None)))
+                if act == "build_output":
+                    kinds = ["manuscript_docx", "manuscript_txt"] if f.get("kind") == "manuscript" else [f.get("kind")]
+                    said = []
+                    for k in kinds:
+                        r = outputs.build(_con, _cfg, f["code"], k)
+                        said.append(f"{outputs.KINDS[k]}: " + {"built": "built", "reused": "unchanged, the existing one is reused",
+                                                                "restored": "its missing file was rebuilt, identical"}[r["state"]]
+                                    + f" (O{r['output']['id']}, {r['output']['path']})")
+                    return self.redirect(_with(back, msg=". ".join(said)))
+                if act == "approve_output":
+                    outputs.approve(_con, _cfg, int(f["output"]), f.get("note"))
+                    return self.redirect(_with(back, msg=f"O{int(f['output'])} approved. Nothing was published or sent."))
+                if act == "withdraw_output":
+                    outputs.withdraw(_con, int(f["output"]), f.get("note"))
+                    return self.redirect(_with(back, msg=f"Approval of O{int(f['output'])} withdrawn."))
+                if act == "decide_research":
+                    research.decide(_con, int(f["file"]), f.get("decision"), f.get("note"))
+                    return self.redirect(_with(back, msg="Research decision recorded for that exact file.") + "#research")
+                if act == "withdraw_research":
+                    research.withdraw(_con, int(f["file"]), f.get("note"))
+                    return self.redirect(_with(back, msg="Research decision withdrawn.") + "#research")
                 if act == "backup":
                     path = logic.backup(_con, _cfg, "manual")
                     return self.redirect(_with(back, msg=f"Backed up: {path}"))

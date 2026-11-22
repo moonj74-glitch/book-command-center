@@ -15,7 +15,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from . import clearance, handoff
+from . import clearance, handoff, outputs, repair
 from .db import STAGES, has_fts, log, meta_get, meta_set, now
 from .scan import long_path, read_text, sha256
 
@@ -187,6 +187,7 @@ def accept(con, cfg, file_id: int, evidence: str, who: str = "Jason",
     if held and not despite_hold:
         raise ValueError(f"{unit_label(f['unit'])} is on hold: " + "; ".join(h["text"] for h in held)
                          + ". Nothing was accepted. Tick 'accept despite the hold' to go ahead anyway.")
+    repaired = repair.gate(con, f)                  # an open repair order: only an in-scope version passes
     zip_path, member = (f["path"].split("::", 1) + [None])[:2]
     src = long_path(zip_path)                       # paths of 260+ characters open only in this form on Windows
     if not os.path.exists(src):
@@ -229,6 +230,9 @@ def accept(con, cfg, file_id: int, evidence: str, who: str = "Jason",
     mark_checks_stale(con, f["book"], f"{unit_label(f['unit'])} acceptance changed")
     clearance.mark_recheck(con, f["book"], f["unit"], f"{unit_label(f['unit'])}: newly accepted file {f['name']} ({now()[:10]})")
     handoff.mark_outdated(con, cfg, f["book"], f"{unit_label(f['unit'])}: newly accepted file {f['name']} (sha256 {digest[:12]})")
+    outputs.mark_outdated(con, f["book"], f["unit"], digest, f"{unit_label(f['unit'])}: newly accepted file {f['name']}")
+    if repaired:
+        repair.close(con, *repaired, who=who)
     log(con, who, "accepted version", f"{f['book']} {f['unit']}",
         before=prev["src_name"] if prev else None, after=f"{f['name']} (sha256 {digest[:12]})",
         note=f"{decision_source}; scope: {scope}; {evidence or ''}"
@@ -244,6 +248,7 @@ def unaccept(con, code, unit, note, who="Jason", cfg=None):
         mark_checks_stale(con, code, f"{unit_label(unit)} acceptance withdrawn")
         clearance.mark_recheck(con, code, unit, f"{unit_label(unit)}: acceptance withdrawn ({now()[:10]})")
         handoff.mark_outdated(con, cfg, code, f"{unit_label(unit)}: acceptance withdrawn")
+        outputs.mark_outdated(con, code, unit, None, f"{unit_label(unit)}: acceptance withdrawn")
         log(con, who, "withdrew acceptance", f"{code} {unit}", before=prev["src_name"], note=note)
         con.commit()
 
@@ -332,6 +337,7 @@ def set_expected_parts(con, code, spec, note=None, who="Jason", cfg=None):
     log(con, who, "set chapter list", code, before=", ".join(before) or None, after=", ".join(parts), note=note)
     if parts != before:                           # packets carry the chapter list
         handoff.mark_outdated(con, cfg, code, "the book's chapter list changed")
+        outputs.mark_outdated(con, code, reason="the book's chapter list changed", chapter_list=parts)
     con.commit()
     return parts
 

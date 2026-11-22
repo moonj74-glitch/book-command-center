@@ -112,6 +112,22 @@ CREATE TABLE IF NOT EXISTS receipts (
   input_fingerprints TEXT, validation TEXT, state TEXT DEFAULT 'received', validated_at TEXT,
   jason_state TEXT DEFAULT 'pending', jason_at TEXT, jason_note TEXT);
 CREATE INDEX IF NOT EXISTS receipts_assignment ON receipts(assignment_id);
+CREATE TABLE IF NOT EXISTS outputs (
+  id INTEGER PRIMARY KEY, code TEXT, kind TEXT, fingerprint TEXT UNIQUE, path TEXT, file_sha256 TEXT, size INTEGER,
+  words INTEGER, chapter_list TEXT, created_at TEXT, stale_at TEXT, stale_reason TEXT,
+  approved_at TEXT, approved_note TEXT, lapsed TEXT, left_out TEXT);
+CREATE TABLE IF NOT EXISTS output_parts (
+  output_id INTEGER, ord INTEGER, unit TEXT, accepted_id INTEGER, accepted_sha256 TEXT, src_name TEXT,
+  member TEXT, words INTEGER, PRIMARY KEY(output_id, ord));
+CREATE INDEX IF NOT EXISTS output_parts_unit ON output_parts(unit);
+CREATE TABLE IF NOT EXISTS research_decisions (
+  id INTEGER PRIMARY KEY, code TEXT, file_id INTEGER, name TEXT, sha256 TEXT, decision TEXT, structure TEXT, check_version INTEGER,
+  note TEXT, at TEXT, by TEXT, withdrawn_at TEXT);
+CREATE INDEX IF NOT EXISTS research_decisions_file ON research_decisions(file_id);
+CREATE TABLE IF NOT EXISTS repairs (
+  id INTEGER PRIMARY KEY, code TEXT, unit TEXT, base_accepted_id INTEGER, base_sha256 TEXT, base_name TEXT,
+  base_paragraphs INTEGER, extract_version INTEGER, allowed TEXT, protected TEXT, checks TEXT, note TEXT, created TEXT, by TEXT,
+  state TEXT DEFAULT 'open', closed_at TEXT, closed_note TEXT, result_sha256 TEXT);
 """
 
 

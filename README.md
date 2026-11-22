@@ -1,4 +1,4 @@
-# Book Command Center (version 0.4.8)
+# Book Command Center (version 0.4.12)
 
 The Book Command Center is a record of Jason Moon's books, the files that make them up, and the decisions made about them. It runs on your own PC. The dashboard opens in your web browser, but nothing goes on the internet: it runs only on this computer.
 
@@ -43,6 +43,51 @@ The Book Command Center is a record of Jason Moon's books, the files that make t
   - CSV files have one row per observation, with `finding_key`, `observation_key` and `review_key`.
   - "No open issues" is no longer confused with "review complete". While reviews are missing or partial, the page says **"Review incomplete: no open issues recorded yet"** and lists what is missing.
   - A manuscript fingerprint found only by file name in the folder scan is shown as **unverified** until you confirm on the round that it is the file the reviewers received.
+**New in 0.4.12 (November 22): source fidelity: is the EPUB really your accepted book?**
+
+The book page's **Outputs** section now lists the whole-book files the scan found (EPUBs, PDFs and manuscripts; not the source PDFs in research folders), each with **Check source fidelity** (Pitch and Plan v2, section 5.5).
+
+- The check reads the file's text and compares it with your accepted parts, in chapter-list order. It passes only when **every paragraph of every accepted part is there, in order**.
+- **An EPUB with an older Chapter 6 fails**, and the page names the version it carries instead (for example "Carries WSW C6v3, not the accepted version").
+- It also catches a changed word, a missing or added paragraph, and chapters out of order. Each difference shows the accepted text beside the file's.
+- **Production dress is not a difference:** curly quotes and dashes, spacing, capitals, note numbers, and a heading split over two lines are ignored. Punctuation that really differs is shown as "punctuation differs" and doesn't count as a wording change.
+- **Text that isn't in your accepted parts** (title page, contents, copyright, notes) is listed for you to look at; it doesn't fail the check.
+- Text only: notes, pictures and formatting are not compared. Passing is not EPUBCheck, a reading inspection or your release approval, and checking changes nothing.
+
+**New in 0.4.11 (November 21): surgical repairs**
+
+Each part's page has a new section, **Surgical repair** (Plan v2, section 5.7), for the fixes you give GPT.
+
+- **Order a repair** of the accepted version: say which paragraphs may change (for example `12-14, 30`), which are protected (for example `1-5`), and your acceptance checks. The page lists the accepted text's paragraphs with their numbers so you can pick them.
+- **Give GPT the order:** `/api/repair/RP1` holds the base file and its fingerprint, the paragraphs that may change, the protected ones, your checks, the rules, and the base paragraphs numbered.
+- **When GPT's file comes back** and the scan finds it, each candidate shows its **repair check**: every change, paragraph by paragraph, with before and after, marked inside or outside the order, and whether a CHANGES record was found.
+- **While the order is open**, a version can be accepted only if every change is inside the authorized paragraphs (new text next to them is fine, but not next to a protected paragraph). Anything else, a protected paragraph above all, is refused and nothing is accepted. Accepting an in-scope version closes the order.
+- **A full rewrite instead?** Cancel the order (with a reason); then any version can be accepted as before.
+- The check compares text only: formatting, notes and pictures are not compared. Passing it proves the changes stayed in scope, not that the repair is good: accepting is still your decision, and GPT checking its own repair approves nothing.
+- Reviewed by ChatGPT (the plan) and Vibe (the code): new text against a protected paragraph is refused, repeated paragraphs (scene breaks) can't hide a removal, a file edited after the scan is refused, and an order made under an older text reader can't be checked.
+
+**New in 0.4.10 (November 21): research dossiers: a structure check, and your readiness decision**
+
+Each book page has a new section, **Research dossiers** (Plan v2, section 5.10). It lists every file named as a dossier (`RES`, for example `TEM C4 RES - Meteorites.md`). Source files kept in a research folder are not dossiers and are not listed.
+
+- **Structure check.** For each dossier it looks for seven sections, each with a heading and something under it: assignment and scope; findings; claim-to-source ledger; source custody (what was actually read); quotations with locators; counterevidence and limits; readiness verdict. It names what is missing and which headings have nothing under them. It only says the sections are there; it never says the research is checked or right.
+- **Your decision.** Next to the check you can record **Ready for drafting** or **Not ready**, with a note. The decision is kept for that exact file: if the file changes, the page says the decision is for an earlier version and no longer counts. Marking a dossier ready while the check finds sections missing needs a note saying why. Withdraw takes a decision back; both are kept in History.
+- **For the AIs:** `/api/research/CODE` gives the same results and decisions, never the dossiers' text.
+- A heading is found from the text alone (Word heading styles aren't kept by the scan): a Markdown `#` line, or a short line that doesn't end like a sentence, optionally numbered ("2.", "Section 3:", "IV)"). A placeholder such as "TBD" or "N/A", or a short capitalised line such as "Timeline", doesn't count as a section's content. Each decision records which version of these rules made its check.
+- Reviewed by ChatGPT (the plan) and Vibe (the code); their points are tested in `tests/test_release_0410.py`.
+
+**New in 0.4.9 (November 21): outputs from accepted parts (assembly and listening)**
+
+This is step 3 of the plan ("Assembly and listening"). Each book page has a new section, **Outputs from accepted parts**.
+
+- **Build manuscript** assembles the parts you accepted, in chapter-list order, into one Word file (each part on a new page, its first line as the heading) and one plain-text file. It is a working assembly of the text, not a print-ready file: pictures, footnotes and endnotes are not carried over, and table cells become plain paragraphs. The outputs list names every part where that happened.
+- **Build listening ZIP** packs the accepted files themselves, byte for byte, named `01 C1 - Title.docx`, `02 C2 - …` in chapter-list order, with a `manifest.json` of their fingerprints. Every file in the ZIP is checked against its accepted fingerprint before the ZIP is recorded.
+- **Output lineage.** Every output records the exact accepted version of each part. When you accept a different version of a part, withdraw one, or change the chapter list, every output built from the old version is marked **out of date**. Building again from unchanged parts reuses the same output; it never makes a duplicate.
+- **Your approval** is of one exact file (by fingerprint), made only on the book page. When the output goes out of date, the approval lapses and is never carried over to a newer output, even if you later go back to the old version. While a hold applies to the book, an output can't be approved. Approving publishes or sends nothing.
+- **Nothing partial.** An output is refused while the book has no chapter list, a listed part isn't accepted, an accepted part isn't on the list, a hold applies, or an accepted file no longer matches its fingerprint.
+- **Word count.** The section shows the words in each accepted part and the book's total.
+- Outputs are written only to the program's own `data\outputs\<CODE>\` folder, never to your book folders.
+
 **New in 0.4.8 (November 15): repairs from a second independent review**
 
 A second review covered scanning, handoff packets, assignments, the findings import and paged reading. Every repair below has a test that fails on 0.4.7.
@@ -309,7 +354,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
 ## Install or update
 
 1. Close Book Command Center (its black window).
-2. Unzip **Book-Command-Center-0.4.8.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.8`.
+2. Unzip **Book-Command-Center-0.4.12.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.12`.
 3. In that folder, double-click **Install or Update.bat**. It installs into `C:\Users\jason\Documents\Book Command Center`:
    - It stops if BCC is still running.
    - It backs up the database, the vault of accepted files, `config.json` and the current program into `data\backups\pre-update ... .zip`, and proves that backup before changing anything.
@@ -317,7 +362,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
    - It starts the installed copy on a spare port and checks the version, every record and real requests, then runs the tests. If any check fails, it puts the previous version back from the backup by itself.
    - If it finds no Book Command Center in that folder, it stops and asks before making a new, empty one (and names the OneDrive Documents folder if one is there). To update a copy kept somewhere else, give its folder: `Install or Update.bat "D:\Somewhere\Book Command Center"`.
 4. Double-click **Start Book Command Center.bat**. Leave the black window open while you use it.
-5. Check the result: the window ends with "Done. Book Command Center 0.4.8 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
+5. Check the result: the window ends with "Done. Book Command Center 0.4.12 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
 
 To undo an update later: `py -3 -m bookcc.install --restore "data\backups\pre-update ... .zip"` in the program folder. (If Windows says `py` is not recognized, type the full path of Python instead of `py -3`; the System page shows it.) It puts back that backup's program, database, vault and settings, and takes out only the files that update added.
 
@@ -461,6 +506,10 @@ The 0.4.5 tests:
 - `tests/test_cloud_security.py`, `tests/test_restore_security.py`: the twelve security repairs, with signing in, oversized and malformed requests, unsafe paths, archives and restores.
 - `tests/test_roundtrip_synthetic.py`: a backup and restore of a made-up record, and the example catalog.
 - `tests/test_release_048.py` (0.4.8): one or more tests for each repair from the second review; each fails on 0.4.7.
+- `tests/test_release_0412.py` (0.4.12): source fidelity: the accepted text in production dress matches, an older chapter fails and is named, a changed word, missing or added text and chapters out of order fail, a book without every part accepted can't be checked, research PDFs aren't candidates, and the page changes nothing.
+- `tests/test_release_0411.py` (0.4.11): surgical repairs: an in-scope repair accepted and the order closed, a change outside the order or to a protected paragraph refused, added text next to an authorized paragraph, the base itself refused, a changed base, cancelling, the order rules, the AI's card and the part page changing nothing.
+- `tests/test_release_0410.py` (0.4.10): research dossiers: the structure check (missing, heading-only, Word-style and numbered headings, sentences that aren't headings), only RES files listed, the decision kept for the exact file, ready-with-missing-sections needs a note, the API never gives text, the book page changing nothing.
+- `tests/test_release_049.py` (0.4.9): outputs from accepted parts: the milestone (a changed chapter flags the listening ZIP out of date), reuse, approval that lapses, manuscript order, refusals, the book page changing nothing, and the points from GPT's and Vibe's reviews (a renamed file gives a new ZIP, what a manuscript leaves out is named, no approval under a hold).
 - `tests/test_install_synthetic.py` (0.4.7): the installer end to end on a made-up book, so it runs on Windows in the GitHub test run, and the folder-spelling repair (it fails before the repair).
 - `tests/test_release_046.py`: one or more tests for each 0.4.6 repair; each fails on 0.4.5.
 - `tests/test_reconcile_045.py`: the sign-in page works under the dashboard's security policy; the launcher's link and a second start's link each sign in once; old, wrong and odd keys are refused; the folder checks work on Python 3.8.

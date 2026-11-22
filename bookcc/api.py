@@ -11,13 +11,15 @@ import json
 import os
 import urllib.parse
 
-from . import __version__, access, assign, clearance, handoff, logic, reading, resume
+from . import __version__, access, assign, clearance, handoff, logic, reading, repair, research, resume
 from .db import install_id, meta_get
 from .scan import read_text
 
 ENDPOINTS = {
     "/api": "this index",
     "/api/books": "every registered book: code, title, aliases, stage, folders, access",
+    "/api/repair/ID": "a surgical repair order: base file and fingerprint, the paragraphs that may change, the protected ones, Jason's acceptance checks, the rules, and the base paragraphs numbered",
+    "/api/research/CODE": "research dossiers: structure check (sections present, missing, empty) and Jason's readiness decision; no text",
     "/api/book/CODE": "one book: outline, parts (accepted vs newest), folders, holds, next authorized action, decisions, open work, packets",
     "/api/book/CODE/access?task=review|finishing|research|drafting": "what that task needs, each item with its real access status",
     "/api/book/CODE/accepted/UNIT": "the ACCEPTED version of a part (M = full manuscript): its record and text, from BCC's vault",
@@ -262,6 +264,10 @@ def route(con, path, query):
             return 200, accepted(con, parts[1], parts[3])
         if parts[0] == "book" and len(parts) == 5 and parts[2] == "accepted" and parts[4] == "original":
             return 200, accepted_original(con, parts[1], parts[3])
+        if parts[0] == "repair" and len(parts) == 2:
+            return 200, repair.card(con, int(parts[1].upper().lstrip("RP")))
+        if parts[0] == "research" and len(parts) == 2:
+            return 200, research.api(con, _book(con, parts[1])["code"])
         if parts == ["search"]:
             return 200, search(con, q("q"), q("book"))
         if parts[0] == "file" and len(parts) == 2:
