@@ -36,7 +36,9 @@ def make_epub(path, chapters):
                        f'<head><title>x</title></head><body>{body}</body></html>')
 
 
-class Fidelity(Library):
+class FidelityBase(Library):
+    """Two accepted chapters (C2 has an older version, v1); no tests of its own."""
+
     def setUp(self):
         super().setUp()
         make_docx(self.book / "EXB C1v1 - Beginnings.docx", C1)
@@ -55,6 +57,8 @@ class Fidelity(Library):
     def check(self, chapters):
         return fidelity.check(self.con, self.epub(chapters))
 
+
+class Fidelity(FidelityBase):
     def test_the_accepted_text_in_production_dress_matches(self):
         typeset = [["Example Book One", "Copyright 2026 Jason Moon. All rights reserved."],
                    ["Chapter 1", "Beginnings",                                             # the heading split, colon dropped
@@ -131,13 +135,43 @@ class Fidelity(Library):
         self.assertIn("No such file", web.fidelity_page("EXB", 99999))
 
 
+    # GPT's plan review and Vibe's code review, 0.4.12
+    def accept_c2(self, paras):
+        make_docx(self.book / "EXB C2v3 - Middles.docx", paras)
+        self.scan()
+        logic.accept(self.con, self.cfg, self.row("EXB C2v3 - Middles.docx")["id"], "with a number")
+
+    def test_an_added_note_number_is_ignored_but_a_changed_number_fails(self):
+        self.accept_c2(["Chapter 2: Middles", "Apollo 11 landed in July 1969, and the crew came home."])
+        self.assertEqual(self.check([C1, ["Chapter 2: Middles", "Apollo 11 landed in July 1969,4 and the crew came home.[5]"]])
+                         ["state"], "matches")
+        c = fidelity.check(self.con, self.epub([C1, ["Chapter 2: Middles", "Apollo 13 landed in July 1969, and the crew came home."]],
+                                               "EXB - v2.epub"))
+        self.assertEqual((c["state"], c["parts"][1]["differences"][0]["kind"]), ("differs", "wording differs"))
+        c = fidelity.check(self.con, self.epub([C1, ["Chapter 2: Middles", "Apollo landed in July 1969, and the crew came home."]],
+                                               "EXB - v3.epub"))
+        self.assertEqual(c["state"], "differs")                                             # a missing number
+
+    def test_words_glued_to_a_chapter_opening_are_not_extra_text(self):
+        c = self.check([["Buy the sequel! Chapter 1: Beginnings"] + C1[1:], C2])
+        self.assertEqual((c["state"], c["extra"]), ("differs", []))
+
+    def test_a_contents_page_repeating_the_headings_is_extra_text(self):
+        c = self.check([["Contents", "Chapter 1: Beginnings", "Chapter 2: Middles"], C1, C2])
+        self.assertEqual(c["state"], "matches", c)
+        self.assertEqual([x["after"] for x in c["extra"]], [None])
+
+    def test_an_accepted_part_without_text_cannot_be_checked(self):
+        self.accept_c2(["   "])
+        self.assertEqual(self.check([C1, C2])["state"], "cannot_check")
+
+
 class Normalising(unittest.TestCase):
-    def test_typography_and_note_markers_are_ignored_but_words_are_not(self):
+    def test_typography_is_ignored_but_words_and_numbers_are_not(self):
         n = fidelity.norm
-        self.assertEqual(n("“Yes,” she said—twice.3"), n('"Yes," she said - twice.'))
-        self.assertEqual(n("A claim[4] stands."), n("A claim stands."))
+        self.assertEqual(n("“Yes,” she said—twice."), n('"Yes," she said - twice.'))
         self.assertNotEqual(n("She said yes."), n("She said no."))
-        self.assertEqual(n("Page 12 of the book"), "page 12 of the book")                 # a number after a space stays
+        self.assertEqual(n("Apollo11 landed"), "apollo 11 landed")                        # a glued number is its own token
 
 
 if __name__ == "__main__":

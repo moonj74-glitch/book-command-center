@@ -20,5 +20,7 @@
   "handoff_max_mb": 300,
   "_folder_check_depth": "How many folder levels inside Dropbox Moon Book the folder check looks through (iCloud: top level only).",
   "folder_check_depth": 3,
+  "_epubcheck_jar": "For the EPUBCheck button on a file's Production results page: install Java, download EPUBCheck (w3c.github.io/epubcheck) and put the path of epubcheck.jar here, e.g. C:\\Users\\jason\\epubcheck\\epubcheck.jar. null = not set up.",
+  "epubcheck_jar": null,
   "port": 8765
 }

@@ -27,6 +27,7 @@ DEFAULT_CONFIG = {
     "handoff_max_mb": 300,
     "folder_check_depth": 3,
     "workflow_rules": None,
+    "epubcheck_jar": None,
 }
 
 STAGES = ["Chapter work and development", "Finishing and review", "Publishing", "Published",
@@ -124,6 +125,17 @@ CREATE TABLE IF NOT EXISTS research_decisions (
   id INTEGER PRIMARY KEY, code TEXT, file_id INTEGER, name TEXT, sha256 TEXT, decision TEXT, structure TEXT, check_version INTEGER,
   note TEXT, at TEXT, by TEXT, withdrawn_at TEXT);
 CREATE INDEX IF NOT EXISTS research_decisions_file ON research_decisions(file_id);
+CREATE TABLE IF NOT EXISTS sources (
+  id INTEGER PRIMARY KEY, code TEXT, key TEXT, title TEXT, authors TEXT, year INTEGER, doi TEXT, url TEXT, edition TEXT, access TEXT,
+  supports TEXT, fingerprint TEXT, status TEXT DEFAULT 'in_use', reason TEXT, units TEXT, decided_at TEXT, decided_by TEXT,
+  from_file TEXT, from_sha256 TEXT, created TEXT, UNIQUE(code, key));
+CREATE TABLE IF NOT EXISTS source_changes (
+  id INTEGER PRIMARY KEY, source_id INTEGER, kind TEXT, fingerprint TEXT, proposed TEXT, from_file TEXT, from_sha256 TEXT, at TEXT,
+  state TEXT, decided_at TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS production_results (
+  id INTEGER PRIMARY KEY, code TEXT, file_id INTEGER, name TEXT, sha256 TEXT, kind TEXT, result TEXT, detail TEXT, basis TEXT,
+  note TEXT, at TEXT, by TEXT, withdrawn_at TEXT, withdrawn_note TEXT);
+CREATE INDEX IF NOT EXISTS production_results_file ON production_results(file_id);
 CREATE TABLE IF NOT EXISTS repairs (
   id INTEGER PRIMARY KEY, code TEXT, unit TEXT, base_accepted_id INTEGER, base_sha256 TEXT, base_name TEXT,
   base_paragraphs INTEGER, extract_version INTEGER, allowed TEXT, protected TEXT, checks TEXT, note TEXT, created TEXT, by TEXT,

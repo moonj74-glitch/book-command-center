@@ -1,4 +1,4 @@
-# Book Command Center: AI Access Guide (version 0.4.12)
+# Book Command Center: AI Access Guide (version 0.4.14)
 
 This guide is for the AIs that work on Jason Moon's books (ChatGPT, Claude, Perplexity and others). It explains how to get a book's actual files from the Book Command Center (BCC), how to resume work without rereading what hasn't changed, how to report finished work, and the rules that come with all of it.
 
@@ -164,6 +164,7 @@ An AI with a browser or shell on Jason's PC (Claude Desktop, Codex) can ask BCC 
 | `GET /api/book/CODE/accepted/UNIT` | The accepted version of a part (`M` for the full manuscript): its record and the text of the exact accepted file |
 | `GET /api/book/CODE/accepted/UNIT/original` | The accepted file itself, checked against its fingerprint |
 | `GET /api/repair/RP<n>` | A surgical repair order from Jason: the base file and fingerprint, the paragraphs you may change, the protected ones, his acceptance checks, the rules, and the base paragraphs numbered. Change only those paragraphs; return the whole file and a CHANGES record. A change outside them blocks acceptance. |
+| `GET /api/sources/CODE` | The book's source register: each source's details, the claims it supports, and its status (in use; excluded, for the whole book or only some parts; or disproven) with Jason's reason, plus sources disproven in his other books. Read it before researching, and don't cite an excluded or disproven source. To add sources or suggest a status, write `CODE SOURCES.json` (`docs/Sources-Import-Format.md`); only Jason sets a status. |
 | `GET /api/research/CODE` | Each research dossier (named `RES`): the structure check (sections present, missing, heading only) and Jason's readiness decision, and whether that decision is for the file as it is now. Never the text; read a dossier with `/api/read`. The check is not a verification of the research. |
 | `GET /api/search?q=WORDS&book=CODE` | Matching chapters, research and reviews |
 | `GET /api/file/ID` | A file's record, access status and extracted text |

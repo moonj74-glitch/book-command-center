@@ -13,7 +13,7 @@ import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import access, api, assign, clearance, fidelity, handoff, logic, outputs, repair, research, seed
+from . import access, api, assign, clearance, fidelity, handoff, logic, outputs, production, repair, research, seed, sources
 from .db import STAGES, meta_get
 from .scan import scan
 
@@ -336,7 +336,7 @@ def book_page(code, msg=None, err=None):
               ("Open assignments", str(open_a)),
               ("Results for you", f"<a class='{'warn' if wait_n else ''}' href='/work?book={e(code)}#waiting'>{wait_n}</a>")]
     sections = [("parts", "Parts"), ("authority", "Folders and authority"), ("assignments", "Assignments"),
-                ("chapters", "Chapter list"), ("checker", "Publishing Checker"), ("outputs", "Outputs"), ("research", "Research"), ("clearance", "Clearance"), ("flags", "Flags"),
+                ("chapters", "Chapter list"), ("checker", "Publishing Checker"), ("outputs", "Outputs"), ("research", "Research"), ("sources", "Sources"), ("clearance", "Clearance"), ("flags", "Flags"),
                 ("files", "All files")]
     out = [f"<p class='crumb'><a href='/'>Today</a> › {e(b['stage'])}</p>",
            f"<h1><span class='code'>{e(code)}</span>{e(b['title'])}</h1>",
@@ -413,6 +413,7 @@ def book_page(code, msg=None, err=None):
     out.append("</div>")
     out.append(_outputs_section(code))
     out.append(_research_section(code))
+    out.append(_sources_section(code))
     sm = clearance.summary(_con, code)
     verdict = f"<b class='{_vclass(sm)}'>{e(clearance.STATE_TEXT[sm['state']])}</b>"
     out.append(f"<h2 id='clearance'>Finishing and source clearance</h2><div class='card'>{verdict} "
@@ -482,14 +483,87 @@ def _outputs_section(code):
                        f"{_size(o['size'])} · {format(o['words'] or 0, ',')} words</span></td><td>{state}</td><td>{appr}</td></tr>")
         out.append("</table></div>")
     found = fidelity.candidates(_con, code)
-    out.append("<h3>Source fidelity of files found</h3><p class='small muted'>Does a whole-book file found in your folders (an EPUB, "
-               "PDF or manuscript) carry the text of your accepted parts, every paragraph, in order? An EPUB with an older "
-               "chapter fails. Checking changes nothing.</p>")
+    out.append("<h3>Production files found</h3><p class='small muted'>Whole-book files found in your folders (EPUBs, PDFs and "
+               "manuscripts). Each has four separate results: <b>source fidelity</b> (its text matches your accepted parts), "
+               "<b>EPUBCheck</b>, your <b>reading inspection</b>, and your <b>release approval</b> of that exact file.</p>")
     out.append("<ul class='small'>" + "".join(
         f"<li>{e(f['name'])} <span class='tiny muted'>{e(logic.fmt_time(f['mtime']))} · sha256 {e((f['sha256'] or '')[:12])}</span> "
-        f"<a href='/book/{e(code)}/fidelity/{f['id']}'>Check source fidelity</a></li>" for f in found) + "</ul>"
+        f"<a href='/book/{e(code)}/fidelity/{f['id']}'>Production results</a>{_release_badge(f)}</li>" for f in found) + "</ul>"
                if found else "<p class='small muted'>No EPUB, PDF or whole manuscript was found for this book at the last scan.</p>")
     out.append("</div>")
+    return "".join(out)
+
+
+def _release_badge(f):
+    rel, lapsed = production.release(_con, f)
+    if not rel:
+        return ""
+    return (" <span class='badge warn'>release approval lapsed</span>" if lapsed
+            else " <span class='badge ok'>approved for release</span>")
+
+
+def _production_sections(code, f, st):
+    """Format validation, reading inspection and release approval for one exact file (0.4.13)."""
+    sha = f"sha256 {e((f['sha256'] or '')[:12])}"
+    out = ["<h2>Format validation (EPUBCheck)</h2><div class='card'>"]
+    fmt = st["format"]
+    if not st["format_applies"]:
+        out.append("<p class='small muted'>EPUBCheck checks EPUB files only; it doesn't apply to this file.</p>")
+    else:
+        if fmt:
+            d = json.loads(fmt["detail"])
+            out.append(f"<p><span class='badge {'ok' if fmt['result'] == 'pass' else 'bad'}'>{'passed' if fmt['result'] == 'pass' else 'failed'}"
+                       f"</span> <span class='small'>{d['fatals']} fatal, {d['errors']} errors, {d['warnings']} warnings · EPUBCheck "
+                       f"{e(d['version'])} · {e(fmt['at'][:16])}</span></p>")
+            if d["messages"]:
+                out.append("<details><summary class='small'>Its messages</summary><ul class='tiny'>"
+                           + "".join(f"<li>{e(m)}</li>" for m in d["messages"]) + "</ul></details>")
+        else:
+            out.append(f"<p class='small muted'>Not run on this exact file ({sha}).</p>")
+        out.append(form("run_epubcheck", "Run EPUBCheck", light=bool(fmt), busy="Checking…", code=code, file=f["id"])
+                   + "<p class='tiny muted'>It checks conformance with the EPUB standard only, not your text. It needs Java and "
+                   "EPUBCheck on this PC, named in config.json as <code>epubcheck_jar</code>.</p>")
+    out.append("</div><h2>Reading inspection</h2><div class='card'>")
+    insp = st["inspection"]
+    if insp:
+        d = json.loads(insp["detail"])
+        out.append(f"<p><span class='badge {'ok' if insp['result'] == 'fine' else 'bad'}'>{'all fine' if insp['result'] == 'fine' else 'problems found'}"
+                   f"</span> <span class='small'>{e(insp['at'][:16])} by {e(insp['by'])}</span></p><ul class='small'>"
+                   + "".join(f"<li>{e(label)}: <b>{e(production.ANSWERS[d[k]])}</b></li>" for k, label in production.INSPECTION)
+                   + "</ul>" + (f"<p class='small'>Note: {e(insp['note'])}</p>" if insp["note"] else ""))
+    rows = "".join(f"<tr><td>{e(label)}</td><td><select name='{k}' required><option value=''>choose</option>"
+                   + "".join(f"<option value='{a}'>{e(t)}</option>" for a, t in production.ANSWERS.items())
+                   + "</select></td></tr>" for k, label in production.INSPECTION)
+    out.append("<details" + ("" if insp else " open") + "><summary class='small'>" + ("Record it again" if insp else "Record your inspection")
+               + f" of this exact file ({sha})</summary>"
+               + _post("record_inspection", f"<table>{rows}</table><input name='note' placeholder='Note (needed for a problem)' size='40'> "
+                       "<button>Record inspection</button>", code=code, file=f["id"]) + "</details></div>")
+    out.append("<h2>Release approval</h2><div class='card'>")
+    rel = st["release"]
+    if rel and st["release_current"]:
+        out.append(f"<p><span class='badge ok'>approved for release</span> <span class='small'>PR{rel['id']} · {e(rel['at'][:16])} by "
+                   f"{e(rel['by'])}{' · ' + e(rel['note']) if rel['note'] else ''}</span></p>"
+                   + _post("withdraw_production", "<input name='note' placeholder='Why' size='24' required> <button class='light'>Withdraw "
+                           "the approval</button>", code=code, file=f["id"], result=rel["id"]))
+    else:
+        if rel:
+            out.append(f"<p class='small warn'>Approval PR{rel['id']} of {e(rel['at'][:16])} lapsed: {e(st['release_lapsed'])}.</p>")
+        minor = st["fidelity"]["state"] == "minor"
+        out.append(_post("approve_release", ("<label class='small'><input type='checkbox' name='accept_minor' value='1'> I have looked at "
+                                             "the punctuation differences and accept them</label><br>" if minor else "")
+                         + "<input name='note' placeholder='Note (optional)' size='30'> <button>Approve this file for release</button>",
+                         confirm=f"Approve {f['name']} (sha256 {(f['sha256'] or '')[:12]}) for release? It publishes, uploads and sends nothing.",
+                         code=code, file=f["id"])
+                   + "<p class='tiny muted'>Needs, for this exact file: source fidelity matching (punctuation differences only if "
+                   "you accept them), EPUBCheck passed (EPUBs), your reading inspection all fine, and no hold. If the file or one "
+                   "of your accepted parts changes, the approval lapses by itself. Approving publishes nothing.</p>")
+    out.append("</div>")
+    hist = production.history(_con, f)
+    if hist:
+        out.append("<details><summary class='small'>History of this file's results</summary><ul class='tiny'>" + "".join(
+            f"<li>PR{h['id']} {e(h['kind'])}: {e(h['result'])} · {e(h['at'][:16])} · sha256 {e((h['sha256'] or '')[:12])}"
+            + (f" · withdrawn {e(h['withdrawn_at'][:16])}: {e(h['withdrawn_note'])}" if h["withdrawn_at"] else "") + "</li>"
+            for h in hist) + "</ul></details>")
     return "".join(out)
 
 
@@ -498,12 +572,13 @@ def fidelity_page(code, file_id):
     f = _con.execute("SELECT * FROM files WHERE id=? AND book=?", (file_id, code)).fetchone()
     if not f:
         return page("Not found", f"<div class='empty'>No such file for this book. <a href='/book/{e(code)}#outputs'>Back to {e(code)}</a></div>")
-    c = fidelity.check(_con, f)
+    st = production.status(_con, f)
+    c = st["fidelity"]
     cls = {"matches": "ok", "differs": "bad"}.get(c["state"], "warn")
     out = [f"<p class='crumb'><a href='/'>Today</a> › <a href='/book/{e(code)}#outputs'>{e(code)}</a> › Source fidelity</p>",
-           f"<h1><span class='code'>{e(code)}</span>Source fidelity</h1>",
+           f"<h1><span class='code'>{e(code)}</span>Production results</h1>",
            f"<div class='card'><b>{e(f['name'])}</b><br><span class='small muted'>{e(f['path'])}<br>sha256 {e(f['sha256'] or '')}</span>"
-           f"<p><span class='badge {cls}'>{e(fidelity.STATE_TEXT[c['state']])}</span></p>"
+           f"<p><b>Source fidelity:</b> <span class='badge {cls}'>{e(fidelity.STATE_TEXT[c['state']])}</span></p>"
            + ("" if c["state"] in ("matches", "minor") else f"<p class='small'>{e(c['why'])}</p>")
            + f"<p class='tiny muted'>{e(c['limits'])} Check version {c['check_version']}.</p></div>"]
     if c["parts"]:
@@ -527,7 +602,59 @@ def fidelity_page(code, file_id):
                    + "".join(f"<li>{'before the first part' if x['after'] is None else 'after ' + e(logic.unit_label(x['after']))}: "
                              f"{x['paragraphs']} paragraph(s)<br><span class='tiny muted'>{e(x['file'])}</span></li>" for x in c["extra"])
                    + "</ul>")
-    return page(f"{code} source fidelity", "".join(out))
+    out.append(_production_sections(code, f, st))
+    return page(f"{code} production results", "".join(out))
+
+
+def _sources_section(code):
+    """The source register (0.4.14, Plan v2 §5.10): import, waiting changes and proposals, and Jason's status decisions."""
+    out = ["<h2 id='sources'>Sources</h2><div class='card'><p class='small muted'>The book's research sources, kept apart from your "
+           "papers and the dossiers. The researching AI writes them to <code>" + e(code) + " SOURCES.json</code> in the book's folder "
+           "(see <code>docs\\Sources-Import-Format.md</code>), and you import it here. An import only adds new sources: a changed "
+           "entry, or an AI's suggestion to exclude a source, waits below for you. Excluded and disproven sources stay listed with "
+           "your reason, so they aren't brought back; a dossier that cites one is flagged in Research.</p>"]
+    fs = sources.files(_con, code)
+    if fs:
+        out.append("<ul class='small'>" + "".join(
+            f"<li>{e(f['name'])} <span class='tiny muted'>{e(logic.fmt_time(f['mtime']))} · sha256 {e((f['sha256'] or '')[:12])}</span> "
+            + _post("import_sources", "<button class='light'>Import</button>", code=code, file=f["id"]) + "</li>" for f in fs) + "</ul>")
+    else:
+        out.append(f"<p class='small muted'>No <code>{e(code)} SOURCES.json</code> was found at the last scan.</p>")
+    for c in sources.pending(_con, code):
+        p = json.loads(c["proposed"])
+        if c["kind"] == "status":
+            what = (f"<b>{e(c['key'])}</b> {e(c['title'])}: the AI suggests <b>{e(sources.STATUS[p[0]])}</b> because: {e(p[1])}")
+        else:
+            was = {"title": c["title"], "authors": ", ".join(json.loads(c["authors"] or "[]")), "year": c["year"], "doi": c["doi"],
+                   "url": c["url"], "edition": c["edition"], "access": c["access"]}
+            now_ = dict(p, authors=", ".join(p["authors"]))
+            diff = [f"{k}: {e(str(was[k] or '—'))} → {e(str(now_[k] or '—'))}" for k in was if str(was[k] or "") != str(now_[k] or "")]
+            if json.loads(c["supports"] or "[]") != p["supports"]:
+                diff.append("the claims it supports changed")
+            what = f"<b>{e(c['key'])}</b> changed in {e(c['from_file'])}:<br>" + "<br>".join(diff)
+        out.append(f"<div class='small' style='margin:6px 0'>{what} "
+                   + _post("source_change", "<input name='note' placeholder='Note' size='14'> <button>Apply</button>", code=code,
+                           change=c["id"], accept="1")
+                   + _post("source_change", "<button class='light'>Reject</button>", code=code, change=c["id"], accept="0") + "</div>")
+    rows = sources.register(_con, code)
+    if rows:
+        out.append("<div class='tablewrap'><table><tr><th>Source</th><th>Access</th><th>Supports</th><th>Status</th></tr>")
+        for s in rows:
+            sup = json.loads(s["supports"] or "[]")
+            only = json.loads(s["units"] or "[]")
+            st = (f"<b class='{'ok' if s['status'] == 'in_use' else 'bad'}'>{e(sources.STATUS[s['status']])}</b>"
+                  + (f" for {e(', '.join(only))}" if only else "") + (f"<br><span class='tiny muted'>{e(s['reason'])}</span>" if s["reason"] else ""))
+            st += _post("source_status", "<select name='status'>" + "".join(f"<option value='{k}'{' selected' if k == s['status'] else ''}>{e(v)}</option>"
+                                                                            for k, v in sources.STATUS.items())
+                        + "</select> <input name='units' placeholder='only parts, e.g. C4 C6' size='12'> <input name='reason' placeholder='Reason' "
+                        "size='16' required> <button class='light'>Set</button>", code=code, source=s["id"])
+            ref = " · ".join(x for x in (", ".join(json.loads(s["authors"] or "[]")), str(s["year"] or ""), s["edition"] or "", s["doi"] or s["url"] or "") if x)
+            out.append(f"<tr><td><b>{e(s['key'])}</b> {e(s['title'])}<br><span class='tiny muted'>{e(ref)}</span></td>"
+                       f"<td class='small'>{e(sources.ACCESS.get(s['access'], s['access'] or ''))}</td>"
+                       f"<td class='tiny'>{'<br>'.join(e((x['unit'] + ': ' if x['unit'] else '') + x['claim']) for x in sup) or '—'}</td><td>{st}</td></tr>")
+        out.append("</table></div>")
+    out.append(f"<p class='tiny'><a href='/api/sources/{e(code)}'>The register as the AIs see it (JSON)</a></p></div>")
+    return "".join(out)
 
 
 def _research_section(code):
@@ -569,6 +696,11 @@ def _research_section(code):
                          "<button>Record</button>", file=f["id"], code=code)
         else:
             dec += "<span class='muted small'>not read, so nothing to decide on yet</span>"
+        t = _con.execute("SELECT body FROM file_text WHERE path=?", (f["path"],)).fetchone()
+        for h in sources.cited(_con, code, f["unit"], t[0] if t else None):
+            s = h["source"]
+            chk += (f"<br><span class='tiny bad'>Cites {e(s['key'])} ({e(s['title'])}), {e(sources.STATUS[s['status']])}"
+                    f"{'' if s['code'] == code else ' in ' + e(s['code'])}: {e(s['reason'] or '')} (matched by {e(h['how'])}). Check whether the dossier relies on it or only discusses it.</span>")
         rev = (f" (revision {f['type_no']})" if (f["type_no"] or 1) > 1 else "") + (" · a newer revision exists" if x["newer_revision"] else "")
         out.append(f"<tr><td>{e(logic.unit_label(f['unit']) if f['unit'] else '(whole book)')}</td>"
                    f"<td class='small'>{e(f['name'])}{e(rev)}</td><td>{chk}</td><td>{dec}</td></tr>")
@@ -1799,6 +1931,36 @@ class Handler(BaseHTTPRequestHandler):
                 if act == "withdraw_output":
                     outputs.withdraw(_con, int(f["output"]), f.get("note"))
                     return self.redirect(_with(back, msg=f"Approval of O{int(f['output'])} withdrawn."))
+                if act in ("run_epubcheck", "record_inspection", "approve_release", "withdraw_production"):
+                    pf = _con.execute("SELECT * FROM files WHERE id=? AND book=?", (int(f["file"]), f.get("code"))).fetchone()
+                    if not pf:
+                        raise ValueError("No such file for this book.")
+                    if act == "run_epubcheck":
+                        d = production.run_epubcheck(_con, _cfg, pf)
+                        m = f"EPUBCheck {d['version']}: {'passed' if d['result'] == 'pass' else 'failed'} ({d['errors']} errors, {d['warnings']} warnings)."
+                    elif act == "record_inspection":
+                        production.record_inspection(_con, _cfg, pf, {k: f.get(k) for k, _ in production.INSPECTION}, f.get("note"))
+                        m = "Reading inspection recorded for that exact file."
+                    elif act == "approve_release":
+                        rid = production.approve(_con, _cfg, pf, f.get("note"), accept_minor=f.get("accept_minor") == "1")
+                        m = f"PR{rid}: approved for release. Nothing was published, uploaded or sent."
+                    else:
+                        production.withdraw(_con, int(f["result"]), f.get("note"))
+                        m = "Withdrawn."
+                    return self.redirect(_with(f"/book/{pf['book']}/fidelity/{pf['id']}", msg=m))
+                if act == "import_sources":
+                    sf = _con.execute("SELECT * FROM files WHERE id=? AND book=?", (int(f["file"]), f.get("code"))).fetchone()
+                    if not sf:
+                        raise ValueError("No such file for this book.")
+                    r = sources.import_file(_con, _cfg, sf)
+                    return self.redirect(_with(back, msg=f"{sf['name']}: {r['added']} new source(s), {r['unchanged']} unchanged; "
+                                               f"{r['changed']} changed and {r['proposed']} status suggestion(s) wait for you below.") + "#sources")
+                if act == "source_status":
+                    sources.set_status(_con, int(f["source"]), f.get("status"), f.get("reason"), f.get("units"))
+                    return self.redirect(_with(back, msg="Source status recorded.") + "#sources")
+                if act == "source_change":
+                    sources.decide_change(_con, int(f["change"]), f.get("accept") == "1", f.get("note"))
+                    return self.redirect(_with(back, msg="Applied." if f.get("accept") == "1" else "Rejected; the record is unchanged.") + "#sources")
                 if act == "decide_research":
                     research.decide(_con, int(f["file"]), f.get("decision"), f.get("note"))
                     return self.redirect(_with(back, msg="Research decision recorded for that exact file.") + "#research")

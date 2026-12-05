@@ -1,4 +1,4 @@
-# Book Command Center (version 0.4.12)
+# Book Command Center (version 0.4.14)
 
 The Book Command Center is a record of Jason Moon's books, the files that make them up, and the decisions made about them. It runs on your own PC. The dashboard opens in your web browser, but nothing goes on the internet: it runs only on this computer.
 
@@ -43,6 +43,27 @@ The Book Command Center is a record of Jason Moon's books, the files that make t
   - CSV files have one row per observation, with `finding_key`, `observation_key` and `review_key`.
   - "No open issues" is no longer confused with "review complete". While reviews are missing or partial, the page says **"Review incomplete: no open issues recorded yet"** and lists what is missing.
   - A manuscript fingerprint found only by file name in the folder scan is shown as **unverified** until you confirm on the round that it is the file the reviewers received.
+**New in 0.4.14 (November 24): source records, so excluded and disproven sources stay out**
+
+Each book page has a new section, **Sources** (Plan v2, section 5.10): the book's research sources, kept apart from your own papers and the dossiers.
+
+- **Where they come from:** the researching AI (Perplexity) writes `CODE SOURCES.json` in the book's folder, in the format in `docs\Sources-Import-Format.md`, and you click **Import**. Importing the same file again changes nothing.
+- **An import only adds.** If the AI changes a source it sent before, the change waits for you, shown before and after, with **Apply** and **Reject**.
+- **The status is yours:** in use, **excluded** (for the whole book, or only some parts, for example `C4 C6`), or **disproven**, always with your reason. The AI can only suggest one; its suggestion waits for you.
+- **Excluded and disproven sources stay in the register** with your reason, so they don't come back. An AI reads the register before researching at `/api/sources/CODE`, which also lists sources disproven in your other books.
+- **A dossier that cites one is flagged** in Research, naming the source, your reason and how it was found (its DOI, its web address, or its full title).
+
+**New in 0.4.13 (November 24): production results, kept separate, and your release approval**
+
+Each whole-book file in the Outputs section now opens a **Production results** page (Pitch and Plan v2, section 5.5) with four separate results for that exact file. No result stands in for another.
+
+- **Source fidelity** (from 0.4.12): its text matches your accepted parts.
+- **Format validation:** a **Run EPUBCheck** button records EPUBCheck's result, its counts and its version. It checks conformance with the EPUB standard only. It needs Java and EPUBCheck on the PC, named in `config.json` as `epubcheck_jar` (see Settings).
+- **Reading inspection:** your own checklist: the contents and navigation, note links, pictures, reading order, and how it looks in the readers it's for. Each answer is fine, a problem, or doesn't apply; a problem needs a note.
+- **Release approval:** your decision about that exact file. It's only possible when source fidelity matches (punctuation differences only if you tick that you've looked at them and accept them), EPUBCheck has passed (for EPUBs), your inspection is all fine, and no hold applies.
+- Every result belongs to the file's fingerprint: a new version of the file starts with none. An approval **lapses by itself** when one of your accepted parts or the chapter list changes, and the book page shows "release approval lapsed".
+- Approving publishes, uploads and sends nothing.
+
 **New in 0.4.12 (November 22): source fidelity: is the EPUB really your accepted book?**
 
 The book page's **Outputs** section now lists the whole-book files the scan found (EPUBs, PDFs and manuscripts; not the source PDFs in research folders), each with **Check source fidelity** (Pitch and Plan v2, section 5.5).
@@ -50,7 +71,7 @@ The book page's **Outputs** section now lists the whole-book files the scan foun
 - The check reads the file's text and compares it with your accepted parts, in chapter-list order. It passes only when **every paragraph of every accepted part is there, in order**.
 - **An EPUB with an older Chapter 6 fails**, and the page names the version it carries instead (for example "Carries WSW C6v3, not the accepted version").
 - It also catches a changed word, a missing or added paragraph, and chapters out of order. Each difference shows the accepted text beside the file's.
-- **Production dress is not a difference:** curly quotes and dashes, spacing, capitals, note numbers, and a heading split over two lines are ignored. Punctuation that really differs is shown as "punctuation differs" and doesn't count as a wording change.
+- **Production dress is not a difference:** curly quotes and dashes, spacing, capitals, note numbers the EPUB adds, a contents page repeating the chapter headings, and a heading split over two lines are ignored. A changed or missing number (Apollo 11 for Apollo 13) is a difference. Punctuation that really differs is shown as "punctuation differs" and doesn't count as a wording change.
 - **Text that isn't in your accepted parts** (title page, contents, copyright, notes) is listed for you to look at; it doesn't fail the check.
 - Text only: notes, pictures and formatting are not compared. Passing is not EPUBCheck, a reading inspection or your release approval, and checking changes nothing.
 
@@ -354,7 +375,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
 ## Install or update
 
 1. Close Book Command Center (its black window).
-2. Unzip **Book-Command-Center-0.4.12.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.12`.
+2. Unzip **Book-Command-Center-0.4.14.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.14`.
 3. In that folder, double-click **Install or Update.bat**. It installs into `C:\Users\jason\Documents\Book Command Center`:
    - It stops if BCC is still running.
    - It backs up the database, the vault of accepted files, `config.json` and the current program into `data\backups\pre-update ... .zip`, and proves that backup before changing anything.
@@ -362,7 +383,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
    - It starts the installed copy on a spare port and checks the version, every record and real requests, then runs the tests. If any check fails, it puts the previous version back from the backup by itself.
    - If it finds no Book Command Center in that folder, it stops and asks before making a new, empty one (and names the OneDrive Documents folder if one is there). To update a copy kept somewhere else, give its folder: `Install or Update.bat "D:\Somewhere\Book Command Center"`.
 4. Double-click **Start Book Command Center.bat**. Leave the black window open while you use it.
-5. Check the result: the window ends with "Done. Book Command Center 0.4.12 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
+5. Check the result: the window ends with "Done. Book Command Center 0.4.14 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
 
 To undo an update later: `py -3 -m bookcc.install --restore "data\backups\pre-update ... .zip"` in the program folder. (If Windows says `py` is not recognized, type the full path of Python instead of `py -3`; the System page shows it.) It puts back that backup's program, database, vault and settings, and takes out only the files that update added.
 
@@ -414,6 +435,7 @@ A first install copies `config.example.json` to `config.json`. Updates never cha
 - **`handoff_dir`:** where handoff packets go. Its parent folder must already exist.
 - **`export_dir`:** where the catalog is written. To let ChatGPT and Perplexity read it through Dropbox, set it to, for example: `C:\\Users\\jason\\Dropbox\\Moon Book\\00 Catalog and Project Control\\Live Catalog`
 - **`scan_downloads`:** leave this `false`. Downloads is only a fallback.
+- **`epubcheck_jar`:** for the **Run EPUBCheck** button (0.4.13). Install Java, download EPUBCheck from w3c.github.io/epubcheck, unzip it, and put the path of `epubcheck.jar` here, for example `"C:\\Users\\jason\\epubcheck\\epubcheck.jar"`. Left as `null`, the button explains this and records nothing.
 
 Book codes follow the Book File Naming Standard v1.2 (in `docs`): for example ODF = Ordinary Defiance and NSH = Natural Shaman. Inside the Master Publishing Register only, its "OD" and "NSH" mean Ordinary Defiance and Not So Human After All, and the program reads them that way.
 
@@ -506,7 +528,9 @@ The 0.4.5 tests:
 - `tests/test_cloud_security.py`, `tests/test_restore_security.py`: the twelve security repairs, with signing in, oversized and malformed requests, unsafe paths, archives and restores.
 - `tests/test_roundtrip_synthetic.py`: a backup and restore of a made-up record, and the example catalog.
 - `tests/test_release_048.py` (0.4.8): one or more tests for each repair from the second review; each fails on 0.4.7.
-- `tests/test_release_0412.py` (0.4.12): source fidelity: the accepted text in production dress matches, an older chapter fails and is named, a changed word, missing or added text and chapters out of order fail, a book without every part accepted can't be checked, research PDFs aren't candidates, and the page changes nothing.
+- `tests/test_release_0414.py` (0.4.14): source records: an import adds and a repeat changes nothing, a changed entry and an AI's status suggestion wait for you, your status needs a reason and can be limited to parts, a dossier citing an excluded or disproven source is named (also across books), a bad or changed file is refused whole, and the API and book page.
+- `tests/test_release_0413.py` (0.4.13): production results: EPUBCheck (mocked), the reading inspection and the release approval of one exact file, an approval refused while a result is missing or failed, punctuation differences needing your tick, results belonging to the exact file, and an approval lapsing when a part changes.
+- `tests/test_release_0412.py` (0.4.12): source fidelity: the accepted text in production dress matches (a contents page and added note numbers too), an older chapter fails and is named, a changed word, missing or added text and chapters out of order fail, a book without every part accepted can't be checked, research PDFs aren't candidates, a changed number, words glued to a chapter opening and a repeated paragraph fail, and the page changes nothing.
 - `tests/test_release_0411.py` (0.4.11): surgical repairs: an in-scope repair accepted and the order closed, a change outside the order or to a protected paragraph refused, added text next to an authorized paragraph, the base itself refused, a changed base, cancelling, the order rules, the AI's card and the part page changing nothing.
 - `tests/test_release_0410.py` (0.4.10): research dossiers: the structure check (missing, heading-only, Word-style and numbered headings, sentences that aren't headings), only RES files listed, the decision kept for the exact file, ready-with-missing-sections needs a note, the API never gives text, the book page changing nothing.
 - `tests/test_release_049.py` (0.4.9): outputs from accepted parts: the milestone (a changed chapter flags the listening ZIP out of date), reuse, approval that lapses, manuscript order, refusals, the book page changing nothing, and the points from GPT's and Vibe's reviews (a renamed file gives a new ZIP, what a manuscript leaves out is named, no approval under a hold).

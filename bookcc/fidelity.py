@@ -20,17 +20,19 @@ STATE_TEXT = {"matches": "every paragraph of the accepted parts is in this file,
               "differs": "the text differs from the accepted parts",
               "cannot_check": "can't be checked"}
 LIMITS = ("Text only: notes, pictures, tables' layout and formatting are not compared. Typographic quotes, dashes, spacing, "
-          "letter case and note numbers are ignored. This is not EPUBCheck, a reading inspection or a release approval.")
+          "letter case and note numbers added in the file are ignored (a changed or missing number is a difference). This is not "
+          "EPUBCheck, a reading inspection or a release approval.")
 
 _TYPO = str.maketrans({"‘": "'", "’": "'", "‚": "'", "‛": "'", "“": '"', "”": '"', "„": '"',
                        "–": "-", "—": "-", "‒": "-", "―": "-", "−": "-",
                        "­": None, "​": None, "‌": None, "‍": None, "﻿": None})
-_NOTE = re.compile(r"(?<=[^\W\d]|[.,;:!?'\")\]])\d{1,3}(?=\s|$)|\[\d{1,3}\]")   # "the end.12", "word[3]": note markers
+_GLUED = re.compile(r"(?<=[^\W\d_])(\d{1,3})(?=\W|$)")       # "word12" -> "word 12", so a note number is a token of its own
+_MARK = re.compile(r"\d{1,3}|[\[\]()]")
 
 
 def norm(p: str) -> str:
     p = unicodedata.normalize("NFKC", p).translate(_TYPO)          # NFKC: no-break spaces, "…", superscript digits
-    p = _NOTE.sub("", p)
+    p = _GLUED.sub(r" \1", p)
     p = re.sub(r"\s*-\s*", "-", p)
     return re.sub(r"\s+", " ", p).strip().casefold()
 
@@ -88,12 +90,13 @@ def check(con, f) -> dict:
     base, owner = [], []
     for i, p in enumerate(r["parts"]):
         paras, why = _paras(con, f"A{p['accepted']['id']}")
-        if paras is None:
-            return cannot(f"the accepted text of {p['accepted']['src_name']} can't be read ({why})")
+        if not paras:
+            return cannot(f"the accepted text of {p['accepted']['src_name']} can't be read ({why or 'it has no text'})")
         base += paras
         owner += [i] * len(paras)
     nb, nc = [norm(p) for p in base], [norm(p) for p in cand]
     have, base_set = set(nc), set(nb)
+    heads = {nb[k] for k in range(len(nb)) if k == 0 or owner[k - 1] != owner[k]}   # a contents page repeats these
     diffs = {i: [] for i in range(len(r["parts"]))}
     minor = False
 
@@ -105,7 +108,7 @@ def check(con, f) -> dict:
         if tag == "equal":
             continue
         if tag == "insert":
-            repeated = any(n in base_set and n not in removed and len(n) > 20 for n in nc[j1:j2])
+            repeated = any(n in base_set and n not in removed and n not in heads and len(n) > 20 for n in nc[j1:j2])
             if 0 < i1 < len(nb) and owner[i1 - 1] == owner[i1]:
                 note(owner[i1], "accepted text repeated" if repeated else "text added inside the part", i1, i1, j1, j2)
             elif all(n in removed for n in nc[j1:j2]):          # a part's text moved here: reported there as out of order
@@ -130,7 +133,10 @@ def check(con, f) -> dict:
         for t2, a1, a2, b1, b2 in difflib.SequenceMatcher(None, tb, tc, autojunk=False).get_opcodes():
             if t2 == "equal":
                 continue
-            if t2 == "insert" and ((a1 == 0 and starts) or (a1 == len(tb) and ends)):  # e.g. a title page against a heading
+            if t2 == "insert" and all(_MARK.fullmatch(t) for t in tc[b1:b2]) and any(t.isdigit() for t in tc[b1:b2]):
+                continue                                                    # a note number the file adds (EPUB note links)
+            whole = t2 == "insert" and (b1 == 0 or pc[b1 - 1] != pc[b1]) and (b2 == len(tc) or pc[b2] != pc[b2 - 1])
+            if whole and ((a1 == 0 and starts) or (a1 == len(tb) and ends)):  # whole paragraphs, e.g. a title page
                 after = (owner[i1 - 1] if i1 else None) if a1 == 0 else owner[i2 - 1]
                 res["extra"].append({"after": None if after is None else r["parts"][after]["unit"],
                                      "paragraphs": pc[b2 - 1] - pc[b1] + 1, "file": _x(cand, j1 + pc[b1], j1 + pc[b2 - 1] + 1)})
