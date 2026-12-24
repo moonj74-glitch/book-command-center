@@ -328,6 +328,19 @@ def clear_hold(con, hold_id, note, who="Jason"):
     con.commit()
 
 
+def set_conversation(con, code, text, who="Jason"):
+    """The book's working conversation (a link or a name), shown on the Resume screen. Empty clears it."""
+    b = con.execute("SELECT conversation FROM books WHERE code=?", (code,)).fetchone()
+    if not b:
+        raise ValueError("No such book.")
+    text = (text or "").strip() or None
+    if text and len(text) > 500:
+        raise ValueError("Keep the conversation to a link or a short name (500 characters at most).")
+    con.execute("UPDATE books SET conversation=? WHERE code=?", (text, code))
+    log(con, who, "set working conversation", code, before=b["conversation"], after=text)
+    con.commit()
+
+
 def next_action(con, code):
     return con.execute("SELECT * FROM next_actions WHERE code=? AND cleared_at IS NULL ORDER BY id DESC LIMIT 1", (code,)).fetchone()
 

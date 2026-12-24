@@ -167,7 +167,7 @@ def resume(con, code, task="review", ai=None, assignment=None, cfg=None) -> dict
         any(e.get("required") and e.get("access") not in ("readable", "online-only") for e in inputs) else "ready"
     out = {"bcc": f"Book Command Center {__version__}", "revision": rev, "generated_at": now(),
            "last_scan": meta_get(con, "last_scan"),
-           "book": {"code": code, "title": b["title"], "stage": b["stage"],
+           "book": {"code": code, "title": b["title"], "stage": b["stage"], "conversation": b["conversation"],
                     "stage_confirmed": (b["stage_source"] or "").startswith("confirmed")},
            "task": task, "task_label": access.TASKS[task],
            "authorization": {"next_action": ({"text": na["text"], "assigned_to": na["assigned_to"], "set_by": na["set_by"],
@@ -185,6 +185,39 @@ def resume(con, code, task="review", ai=None, assignment=None, cfg=None) -> dict
            "sources": {"book": f"/api/book/{code}", "work": f"/api/work?book={code}", "read": "/api/read/REF?start=0&max_chars=20000"}}
     out["next_eligible_action"] = _next(out, a, na, ai, waiting, failed)
     return out
+
+
+def recent(con, code, limit=8) -> list:
+    """The last things done on a book by Jason or an AI (the program's own scan bookkeeping left out)."""
+    return con.execute("SELECT * FROM events WHERE (target=? OR substr(target, 1, ?)=?) AND who<>'program' "
+                       "ORDER BY id DESC LIMIT ?", (code, len(code) + 1, code + " ", limit)).fetchall()
+
+
+def screen(con, cfg, code) -> dict:
+    """Jason's Resume screen for one book (Pitch and Plan v2 §5.4): where it stands, what was done last, the next
+    authorized action, what waits on an AI and what waits on him, the conversation and folders, and every restriction."""
+    from . import logic, sources
+    r = resume(con, code, "review", cfg=cfg)
+    code = r["book"]["code"]
+    b = con.execute("SELECT * FROM books WHERE code=?", (code,)).fetchone()
+    units = logic.book_units(con, code)
+    on_ai = [dict(a) for a in con.execute("SELECT id, ai, task, scope, created FROM assignments WHERE code=? AND state='open' "
+                                         "ORDER BY id", (code,))]
+    u = r["unresolved"]
+    on_jason = [(n, text, link) for n, text, link in (
+        (len(r["work"]["validated_waiting_for_jason"]), "AI results checked and waiting for you to accept", f"/work?book={code}#waiting"),
+        (len(u["decisions_for_jason"]), "review decisions for you", f"/book/{code}/issues"),
+        (u["import_conflicts"], "import conflicts to settle", f"/book/{code}/issues"),
+        (len(sources.pending(con, code)), "source changes waiting for you", f"/book/{code}#sources"),
+        (u["folder_suggestions"], "folder suggestions", f"/book/{code}#authority"),
+        (u["files_needing_identification"], "files to identify", "/decide"),
+        (len(r["work"]["failed_validation"]), "AI receipts that failed BCC's check (the AI must fix them)", f"/work?book={code}")) if n]
+    if not r["authorization"]["next_action"]:
+        on_jason.insert(0, (1, "no next action is authorized, so AIs will ask you first", f"/book/{code}#authority"))
+    return {"book": b, "resume": r, "units": units, "accepted": [x for x in units if x["accepted"]],
+            "recent": recent(con, code), "on_ai": on_ai, "on_jason": on_jason,
+            "folders": access.folders(con, code), "folder_state": access.folder_state(con, code),
+            "packets": handoff.handoffs(con, code)[:3]}
 
 
 def _next(out, a, na, ai, waiting, failed) -> dict:

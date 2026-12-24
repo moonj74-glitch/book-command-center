@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import os
 import secrets
 import sys
@@ -11,9 +12,11 @@ import threading
 import traceback
 import urllib.parse
 import webbrowser
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import access, api, assign, clearance, fidelity, handoff, logic, outputs, production, repair, research, seed, sources
+from . import (access, api, assign, checker_handoff, citations, clearance, compare, fidelity, handoff, logic, outputs, papers, production, repair, reports, research,
+               resume, seed, sources, zotero)
 from .db import STAGES, meta_get
 from .scan import scan
 
@@ -85,7 +88,8 @@ e = lambda s: html.escape("" if s is None else str(s))
 
 NAV = [("Overview", [("today", "/", "◎", "Today"), ("work", "/work", "✓", "Work and results")]),
        ("Books", [("decide", "/decide", "?", "Needs a decision"), ("flags", "/flags", "⚑", "Flags"),
-                  ("search", "/search", "⌕", "Search"), ("physical", "/physical", "❏", "Physical lookups")]),
+                  ("search", "/search", "⌕", "Search"), ("papers", "/papers", "❡", "Papers"), ("compare", "/compare", "⇋", "Across books"),
+                  ("physical", "/physical", "❏", "Physical lookups")]),
        ("Folders and AIs", [("folders", "/folders", "▤", "Folders"), ("handoffs", "/handoffs", "⇄", "Handoffs")]),
        ("Record", [("cleanup", "/cleanup", "☐", "Cleanup list"), ("log", "/log", "↺", "History"),
                    ("system", "/system", "⚙", "System"), ("help", "/help", "ⓘ", "Help")])]
@@ -336,11 +340,11 @@ def book_page(code, msg=None, err=None):
               ("Open assignments", str(open_a)),
               ("Results for you", f"<a class='{'warn' if wait_n else ''}' href='/work?book={e(code)}#waiting'>{wait_n}</a>")]
     sections = [("parts", "Parts"), ("authority", "Folders and authority"), ("assignments", "Assignments"),
-                ("chapters", "Chapter list"), ("checker", "Publishing Checker"), ("outputs", "Outputs"), ("research", "Research"), ("sources", "Sources"), ("clearance", "Clearance"), ("flags", "Flags"),
+                ("chapters", "Chapter list"), ("checker", "Publishing Checker"), ("outputs", "Outputs"), ("research", "Research"), ("sources", "Sources"), ("citations", "Citations"), ("clearance", "Clearance"), ("flags", "Flags"),
                 ("files", "All files")]
     out = [f"<p class='crumb'><a href='/'>Today</a> › {e(b['stage'])}</p>",
            f"<h1><span class='code'>{e(code)}</span>{e(b['title'])}</h1>",
-           f"<p class='lede'>{e(b['subtitle'] or '')}</p>",
+           f"<p class='lede'>{e(b['subtitle'] or '')} <a class='btn' href='/book/{e(code)}/resume'>Resume this book</a></p>",
            "<div class='glance'>" + "".join(f"<div class='card'><div class='k'>{e(k)}</div><div class='v'>{v}</div></div>" for k, v in glance) + "</div>",
            "<nav class='sectnav' aria-label='On this page'>" + "".join(f"<a href='#{a}'>{e(t)}</a>" for a, t in sections) + "</nav>",
            f"<div class='card'><b>Stage:</b> {e(b['stage'])} <span class='muted'>({e(b['stage_source'])}, {e(b['stage_date'])})</span>"
@@ -388,6 +392,23 @@ def book_page(code, msg=None, err=None):
                "A result is <b>certified</b> only when the text matches <i>and</i> every part on the chapter list was included. "
                "Even then it is a text comparison, not publication approval.</p>"
                f"{form('manifest', 'Build manifest', code=code)} {form('check', 'Run Publishing Checker', light=True, code=code)}")
+    try:
+        checker_options = checker_handoff.book_options(_con, code)
+        checker_warning = ""
+    except ValueError as exc:
+        checker_options = {}
+        checker_warning = f"<p class='warn'>{e(exc)}</p>"
+    option_fields = []
+    for key, label in (("epub_leave_out", "EPUB page filenames approved to leave out"),
+                       ("approved_headers_footers", "Approved header and footer wording")):
+        checked = "checked" if key in checker_options else ""
+        value = e("\n".join(checker_options.get(key, [])))
+        option_fields.append(f"<p><label><input type='checkbox' name='{key}_enabled' value='1' {checked}> {label}</label><br>"
+                             f"<textarea name='{key}' rows='3' cols='55'>{value}</textarea></p>")
+    out.append("<h3>Checker options for this book</h3><p class='small muted'>Enter approved entries, one per line. "
+               "Enable a list to require it in every check. An enabled blank header/footer list allows no wording. "
+               "Checks with explicit options require the verified Checker package.</p>" + checker_warning
+               + _post("checker_options", "".join(option_fields) + "<button class='light'>Save Checker options</button>", code=code))
     chk, st = logic.latest_check(_con, code)
     for c in _con.execute("SELECT * FROM checks WHERE code=? ORDER BY id DESC LIMIT 5", (code,)):
         tag = ""
@@ -414,6 +435,14 @@ def book_page(code, msg=None, err=None):
     out.append(_outputs_section(code))
     out.append(_research_section(code))
     out.append(_sources_section(code))
+    st = _con.execute("SELECT citation_style FROM books WHERE code=?", (code,)).fetchone()["citation_style"]
+    out.append("<h2 id='citations'>Citations</h2><div class='card'><p class='small muted'>Choose how this book cites its sources, "
+               "and the accepted parts can be checked against it. Nothing is checked until you choose.</p>"
+               + _post("citation_style", "<select name='style'><option value=''>Not checked</option>"
+                       + "".join(f"<option value='{k}' {'selected' if k == st else ''}>{e(v)}</option>" for k, v in citations.STYLES.items())
+                       + "</select> <button class='light'>Save</button>", code=code)
+               + (f"<a class='btn light' href='/book/{e(code)}/citations'>Check the accepted parts</a>" if st == "chapter-notes" else "")
+               + "</div>")
     sm = clearance.summary(_con, code)
     verdict = f"<b class='{_vclass(sm)}'>{e(clearance.STATE_TEXT[sm['state']])}</b>"
     out.append(f"<h2 id='clearance'>Finishing and source clearance</h2><div class='card'>{verdict} "
@@ -565,6 +594,135 @@ def _production_sections(code, f, st):
             + (f" · withdrawn {e(h['withdrawn_at'][:16])}: {e(h['withdrawn_note'])}" if h["withdrawn_at"] else "") + "</li>"
             for h in hist) + "</ul></details>")
     return "".join(out)
+
+
+def _conversation_html(text):
+    """A recorded conversation: a link when it is a web address, otherwise plain text."""
+    if not text:
+        return "<span class='muted'>not recorded</span>"
+    if re.match(r"https?://[^\s<>\"']+$", text):
+        return f"<a href='{e(text)}' rel='noreferrer noopener' target='_blank'>{e(text)}</a>"
+    return e(text)
+
+
+def resume_page(code, msg=None, err=None):
+    """§5.4 Resume this book: one screen with where the book stands and what's next. Read-only except its own forms."""
+    try:
+        s = resume.screen(_con, _cfg, code)
+    except LookupError:
+        return page("Not found", "<div class='empty'>No such book. <a href='/'>Back to Today</a></div>")
+    b, r = s["book"], s["resume"]
+    code, na = b["code"], r["authorization"]["next_action"]
+    out = [f"<p class='crumb'><a href='/'>Today</a> › <a href='/book/{e(code)}'>{e(code)}</a> › Resume</p>",
+           f"<h1><span class='code'>{e(code)}</span>Resume: {e(b['title'])}</h1>",
+           "<p class='lede'>Where this book stands and what comes next, on one screen.</p>"]
+    stage = e(b["stage"]) + ("" if r["book"]["stage_confirmed"] else " <span class='tiny muted'>(imported, unconfirmed)</span>")
+    out.append(f"<div class='card'><b>Stage:</b> {stage}<br><b>Parts accepted:</b> {len(s['accepted'])} of {len(s['units'])}"
+               + (f"<br><b>Last scan:</b> {e((r['last_scan'] or 'never')[:16])}" ) + "</div>")
+    hl = r["holds"]
+    out.append("<h2>Restrictions</h2><div class='card'>"
+               + ("<span class='muted'>No holds. Nothing is protected from change.</span>" if not hl else
+                  "<ul>" + "".join(f"<li><b class='warn'>{e(h['unit'])}</b>: {e(h['text'])} <span class='tiny muted'>({e(h['set_at'][:10])})</span></li>"
+                                   for h in hl) + "</ul>")
+               + f"<div class='tiny muted'>Holds are set and cleared on the <a href='/book/{e(code)}#authority'>book page</a>.</div></div>")
+    out.append("<h2>Next authorized action</h2><div class='card'>"
+               + (f"<b>{e(na['text'])}</b>{' · for ' + e(na['assigned_to']) if na['assigned_to'] else ''} "
+                  f"<span class='tiny muted'>set by {e(na['set_by'])}, {e(na['set_at'][:16])}</span>" if na else
+                  "<span class='warn'>None.</span> AIs are told to ask you first.")
+               + f" <a href='/book/{e(code)}#authority'>Change it</a></div>")
+    out.append("<h2>Waiting on you</h2><div class='card'>"
+               + ("<ul>" + "".join(f"<li><a href='{e(link)}'>{n} {e(text)}</a></li>" if n > 1 or "no next action" not in text else
+                                   f"<li><a href='{e(link)}'>{e(text)}</a></li>" for n, text, link in s["on_jason"]) + "</ul>"
+                  if s["on_jason"] else "<span class='ok'>Nothing.</span>") + "</div>")
+    out.append("<h2>Waiting on an AI</h2><div class='card'>"
+               + ("<ul>" + "".join(f"<li><a href='/assignment/{a['id']}'>A{a['id']}</a> {e(a['ai'])} · {e(a['task'])} · "
+                                   f"{e(', '.join(json.loads(a['scope'])) if a['scope'] else 'whole book')} "
+                                   f"<span class='tiny muted'>assigned {e(a['created'][:16])}</span></li>" for a in s["on_ai"]) + "</ul>"
+                  if s["on_ai"] else "<span class='muted'>No open assignments.</span>") + "</div>")
+    out.append("<h2>Done last</h2><div class='card'>"
+               + ("<ul>" + "".join(f"<li class='small'>{e(ev['at'][:16])} · {e(ev['who'])}: {e(ev['action'])} "
+                                   f"<span class='muted'>{e(ev['target'])}{' · ' + e((ev['after'] or '')[:90]) if ev['after'] else ''}</span></li>"
+                                   for ev in s["recent"]) + "</ul>" if s["recent"] else "<span class='muted'>Nothing recorded yet.</span>")
+               + "</div>")
+    out.append("<h2>Accepted parts and their evidence</h2><div class='card'>"
+               + ("<table><tr><th>Part</th><th>Accepted file</th><th>When, by whom</th><th>Evidence</th></tr>"
+                  + "".join(f"<tr><td>{e(u['label'])}</td><td class='small'>{e(u['accepted']['src_name'])}</td>"
+                            f"<td class='small'>{e(u['accepted']['accepted_at'][:16])}, {e(u['accepted']['by'])}</td>"
+                            f"<td class='small'>{e(u['accepted']['evidence'] or '')}"
+                            + ("" if u["status"] == "accepted" else f" <span class='warn'>· {e(u['status'])}</span>") + "</td></tr>"
+                            for u in s["accepted"]) + "</table>" if s["accepted"] else "<span class='muted'>No part accepted yet.</span>")
+               + "</div>")
+    fs = s["folder_state"]
+    out.append("<h2>Conversation and folders</h2><div class='card'>"
+               f"<b>Working conversation:</b> {_conversation_html(b['conversation'])}"
+               + _post("conversation_set", f"<input name='text' size='60' value='{e(b['conversation'] or '')}' "
+                       "placeholder='A link to the conversation, or its name'> <button class='light'>Save</button>", code=code)
+               + f"<b>Folders:</b> <span class='{'ok' if fs['state'] == 'verified' else 'warn'}'>{e(fs['state'])}</span>"
+               "<ul>" + "".join(f"<li class='small'>{e(f['root_kind'])}: {e(f['rel'])} · {e(f['state'])}</li>" for f in s["folders"]) + "</ul>"
+               + f"<div class='small'>Working folder (iCloud): {e(b['working'] or '—')}<br>Dropbox Moon Book: {e(b['dropbox'] or '—')}</div></div>")
+    pk = s["packets"]
+    out.append("<h2>Resume handoff</h2><div class='card'><p class='small muted'>A packet with the files the work needs (their text "
+               "and the originals), the rules, holds and the next action, for an AI that can't reach this PC. Every file in it "
+               "is read first: one that can't be read is named as missing, never just listed.</p>"
+               + ("<ul>" + "".join(f"<li class='small'><b>{e(h['packet_id'])}</b> {e(h['task'])} · {e(h['created'][:16])} · "
+                                   + ("<span class='ok'>current</span>" if handoff.check(_con, h)["current"] else "<span class='warn'>out of date</span>")
+                                   + f" <span class='muted'>{e(h['path'])}</span></li>" for h in pk) + "</ul>" if pk else "")
+               + _post("handoff_make", "Make one for: <select name='task'>"
+                       + "".join(f"<option value='{k}'>{e(v)}</option>" for k, v in access.TASKS.items())
+                       + "</select> <input name='assigned_to' size='12' placeholder='For which AI'> <button>Make the handoff</button>", code=code)
+               + f"<div class='tiny muted'>AIs on this PC can read the same in one answer: <a href='/api/resume/{e(code)}'>/api/resume/{e(code)}</a></div></div>")
+    out.append("<h2>Word report</h2><div class='card'><p class='small muted'>Everything on this screen, plus the parts, review "
+               "issues, production files and sources, as a Word file you can read, print or pass on. It goes to the export "
+               f"folder ({e(str(Path(_cfg['_export']) / 'Reports'))}), under a new name each time.</p>"
+               + form("book_report", "Make a Word report", code=code) + "</div>")
+    return page(f"Resume {code}", "".join(out), msg, err)
+
+
+def citations_page(code):
+    b = _con.execute("SELECT * FROM books WHERE code=?", (code,)).fetchone()
+    if not b:
+        return page("Not found", "<div class='empty'>No such book. <a href='/'>Back to Today</a></div>")
+    r = citations.check_book(_con, b["code"])
+    out = [f"<p class='crumb'><a href='/'>Today</a> › <a href='/book/{e(b['code'])}#citations'>{e(b['code'])}</a> › Citations</p>",
+           f"<h1><span class='code'>{e(b['code'])}</span>Citations: {e(b['title'])}</h1>"]
+    if r["style"] != "chapter-notes":
+        out.append("<div class='empty'>This book's citation style isn't set to chapter notes, so there is nothing to check. "
+                   f"Choose it on the <a href='/book/{e(b['code'])}#citations'>book page</a>.</div>")
+    elif not r["parts"]:
+        out.append("<div class='empty'>No part is accepted yet.</div>")
+    else:
+        bad = sum(1 for p in r["parts"] if p["problems"])
+        out.append(f"<p class='lede'>{len(r['parts'])} accepted part(s) checked: "
+                   + (f"<span class='warn'>{bad} with something to look at</span>" if bad else "<span class='ok'>all in order</span>")
+                   + ". A check of the numbering and the register, not of whether each note supports its claim.</p>"
+                   "<div class='tablewrap'><table><tr><th>Part</th><th>Note numbers</th><th>Notes</th><th>To look at</th></tr>"
+                   + "".join(f"<tr><td>{e(logic.unit_label(p['unit']))}<div class='tiny muted'>{e(p['file'])}</div></td>"
+                             f"<td>{e(p['markers'] if p['markers'] is not None else '—')}</td><td>{e(p['notes'] if p['notes'] is not None else '—')}</td>"
+                             f"<td class='small'>{'<br>'.join(e(x) for x in p['problems']) or '<span class=ok>in order</span>'}</td></tr>"
+                             for p in r["parts"]) + "</table></div>")
+    return page(f"Citations {b['code']}", "".join(out))
+
+
+def compare_page(run=False):
+    out = ["<h1>Across books</h1><p class='lede'>Passages that appear in more than one book, side by side: a case study or a "
+           "paragraph you used in two books. It reads the accepted text of every book (this can take a minute) and changes nothing.</p>"
+           f"<form method='get' action='/compare'><input type='hidden' name='run' value='1'><button>Compare the books now</button></form>"]
+    if run:
+        r = compare.repeats(_con)
+        out.append(f"<p class='muted'>{r['read']} accepted part(s) read. {len(r['pairs'])} passage(s) found in two books. "
+                   "Only near-word-for-word reuse is found (eight words in a row in common); a passage rewritten in other words isn't.</p>")
+        if r["unreadable"]:
+            out.append("<details><summary>Couldn't be read (" + str(len(r["unreadable"])) + ")</summary><ul>"
+                       + "".join(f"<li class='small'>{e(x)}</li>" for x in r["unreadable"]) + "</ul></details>")
+        for p in r["pairs"][:100]:
+            side = lambda x: (f"<td style='width:50%;vertical-align:top'><b><a href='/book/{e(x['code'])}'>{e(x['code'])}</a> "
+                              f"{e(logic.unit_label(x['unit']))}</b>, paragraph {x['n']}<div class='tiny muted'>{e(x['file'])}</div>"
+                              f"<div class='small'>{e(x['text'])}</div></td>")
+            out.append(f"<div class='card'><div class='small'>{int(p['share'] * 100)}% in common</div>"
+                       f"<table><tr>{side(p['a'])}{side(p['b'])}</tr></table></div>")
+        if len(r["pairs"]) > 100:
+            out.append("<p class='muted'>The first 100 are shown, strongest first.</p>")
+    return page("Across books", "".join(out), active="compare")
 
 
 def fidelity_page(code, file_id):
@@ -1609,6 +1767,48 @@ def search_page(q, book=""):
     return page("Search", "".join(out), active="search")
 
 
+def papers_page(q="", msg=None, err=None):
+    """Phase 3: Jason's own papers (full-text, read-only) and his Zotero library (read-only), searched together."""
+    sm = papers.summary(_con)
+    fl = papers.folders(_cfg)
+    out = ["<h1>Papers</h1><p class='lede'>Your own papers and your Zotero library, kept apart from the books, the dossiers and "
+           "the source registers. Type a phrase you remember.</p>"
+           f"<form method='get' action='/papers' class='filterbar'><input type='search' name='q' value='{e(q)}' size='50' autofocus "
+           "placeholder='A phrase from the paper, a title, an author'><button>Search</button></form>"]
+    if q:
+        rows = papers.search(_con, q)
+        out.append(f"<h2>Your papers</h2><p class='muted'>{len(rows)} found</p>")
+        if rows:
+            out.append("<div class='tablewrap'><table><tr><th>Paper</th><th>Match</th></tr>" + "".join(
+                f"<tr><td><b>{e(r['title'] or r['name'])}</b><div class='path'>{e(r['path'])}</div>"
+                f"<div class='tiny muted'>{e(logic.fmt_time(r['mtime']))}{' · ' + str(r['words']) + ' words' if r['words'] else ''}</div></td>"
+                f"<td class='snip'>{e(r['snip'] or '').replace('[[', '<mark>').replace(']]', '</mark>')}</td></tr>" for r in rows)
+                + "</table></div>")
+        out.append("<h2>Zotero</h2>")
+        try:
+            zs = zotero.search(_cfg, q)
+            out.append(f"<p class='muted'>{len(zs)} found{' (the first 40)' if len(zs) >= 40 else ''}</p>")
+            if zs:
+                out.append("<div class='tablewrap'><table><tr><th>Item</th><th>Details</th></tr>" + "".join(
+                    f"<tr><td><b>{e(z['title'])}</b><div class='small'>{e(', '.join(z['authors'][:4]))}{' et al.' if len(z['authors']) > 4 else ''}"
+                    f"{' (' + e(z['year']) + ')' if z['year'] else ''}</div></td><td class='small'>{e(z['in'] or '')}"
+                    f"{'<br>DOI ' + e(z['doi']) if z['doi'] else ''}{'<br>' + e(z['url']) if z['url'] else ''}"
+                    f"{'<br><span class=muted>In: ' + e(', '.join(z['collections'])) + '</span>' if z['collections'] else ''}"
+                    f"<br><a href='{e(z['zotero_link'])}'>Show in Zotero</a></td></tr>" for z in zs) + "</table></div>")
+        except ValueError as ex:
+            out.append(f"<p class='muted'>{e(ex)}</p>")
+    out.append("<h2>Your paper folders</h2><div class='card'>"
+               + ("<ul>" + "".join(f"<li class='small'>{e(f)}</li>" for f in fl) + "</ul>" if fl else
+                  "<p class='small'>None set. Put the folders that hold your papers in config.json as <code>papers_folders</code>.</p>")
+               + f"<p class='small'>{sm['papers']} paper(s) read"
+               + (f", {sm['unreadable']} whose text couldn't be read" if sm["unreadable"] else "")
+               + f". Last read: {e((sm['indexed'] or 'never')[:16])}.</p>"
+               + (form("papers_index", "Read the paper folders now", busy="Reading your papers… (the first time can take a while)")
+                  if fl else "")
+               + "<p class='tiny muted'>Read-only: nothing in these folders is changed, moved or sent anywhere. Only changed papers are read again.</p></div>")
+    return page("Papers", "".join(out), msg, err, active="papers")
+
+
 def cleanup_page(msg=None):
     out = ["<h1>Cleanup list</h1><p class='muted'>Things you said should happen. The program does none of them by itself; "
            "it records your decision so nothing is forgotten.</p>"]
@@ -1786,6 +1986,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(home(msg, err))
                 if parts[0] == "book" and len(parts) == 2:
                     return self.send(book_page(parts[1], msg, err))
+                if parts[0] == "book" and len(parts) == 3 and parts[2] == "citations":
+                    return self.send(citations_page(parts[1]))
+                if parts[0] == "compare" and len(parts) == 1:
+                    return self.send(compare_page((q.get("run") or [""])[0] == "1"))
+                if parts[0] == "book" and len(parts) == 3 and parts[2] == "resume":
+                    return self.send(resume_page(parts[1], msg, err))
                 if parts[0] == "book" and len(parts) == 3 and parts[2] == "issues":
                     return self.send(issues_page(parts[1], q, msg, err))
                 if parts[0] == "physical":
@@ -1814,6 +2020,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(decide_page(msg, err))
                 if parts[0] == "search":
                     return self.send(search_page((q.get("q") or [""])[0], (q.get("book") or [""])[0]))
+                if parts[0] == "papers" and len(parts) == 1:
+                    return self.send(papers_page((q.get("q") or [""])[0], msg, err))
                 if parts[0] == "cleanup":
                     return self.send(cleanup_page(msg))
                 if parts[0] == "log":
@@ -1908,6 +2116,9 @@ class Handler(BaseHTTPRequestHandler):
                     unit = (f.get("unit") or "").strip().upper() or None
                     logic.set_override(_con, f["path"], f.get("book"), unit, ver, f.get("note"))
                     return self.redirect(_with(back, msg="Saved."))
+                if act == "checker_options":
+                    logic.set_checker_options(_con, f["code"], checker_handoff.form_options(f))
+                    return self.redirect(_with(back, msg="Checker options saved.") + "#checker")
                 if act == "manifest":
                     r = logic.build_manifest(_con, _cfg, f["code"])
                     m = f"Manifest with {r['chapters']} parts written to {r['path']}."
@@ -1948,6 +2159,15 @@ class Handler(BaseHTTPRequestHandler):
                         production.withdraw(_con, int(f["result"]), f.get("note"))
                         m = "Withdrawn."
                     return self.redirect(_with(f"/book/{pf['book']}/fidelity/{pf['id']}", msg=m))
+                if act == "book_report":
+                    p = reports.book_report(_con, _cfg, f["code"])
+                    return self.redirect(_with(back, msg=f"Word report written: {p}"))
+                if act == "papers_index":
+                    r = papers.index(_con, _cfg)
+                    m = (f"Papers read: {r['added']} new, {r['changed']} changed, {r['unchanged']} unchanged"
+                         + (f", {r['gone']} no longer there" if r["gone"] else "") + (f", {r['unreadable']} unreadable" if r["unreadable"] else "")
+                         + ". Nothing was changed in the folders.")
+                    return self.redirect(_with("/papers", msg=m, err=("Not reachable: " + "; ".join(r["missing"])) if r["missing"] else None))
                 if act == "import_sources":
                     sf = _con.execute("SELECT * FROM files WHERE id=? AND book=?", (int(f["file"]), f.get("code"))).fetchone()
                     if not sf:
@@ -2058,6 +2278,12 @@ class Handler(BaseHTTPRequestHandler):
                     access.set_next_action(_con, f["code"], f.get("text"), f.get("assigned_to"))
                     n_out = handoff.mark_outdated(_con, _cfg, f["code"], "the next authorized action changed")
                     return self.redirect(_with(back, msg="Next action authorized." + (f" {n_out} packet(s) marked out of date." if n_out else "")))
+                if act == "citation_style":
+                    citations.set_style(_con, f["code"], f.get("style") or "")
+                    return self.redirect(_with(back, msg="Citation style saved."))
+                if act == "conversation_set":
+                    access.set_conversation(_con, f["code"], f.get("text"))
+                    return self.redirect(_with(back, msg="Working conversation saved."))
                 if act == "next_clear":
                     access.clear_next_action(_con, f["code"], f.get("note"))
                     handoff.mark_outdated(_con, _cfg, f["code"], "the next authorized action was cleared")

@@ -22,12 +22,15 @@ DEFAULT_CONFIG = {
     "data_dir": "data",
     "export_dir": "data/export",
     "publishing_checker_dir": r"C:\Users\jason\Documents\Codex\Publishing Checker",
+    "publishing_checker_sha256": None,
     "port": 8765,
     "handoff_dir": "data/handoffs",
     "handoff_max_mb": 300,
     "folder_check_depth": 3,
     "workflow_rules": None,
     "epubcheck_jar": None,
+    "papers_folders": [],
+    "zotero_dir": None,
 }
 
 STAGES = ["Chapter work and development", "Finishing and review", "Publishing", "Published",
@@ -37,7 +40,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS books (
   code TEXT PRIMARY KEY, title TEXT, subtitle TEXT, stage TEXT, stage_source TEXT, stage_date TEXT,
-  catalog_no INTEGER, aliases TEXT, working TEXT, dropbox TEXT, pilot INTEGER DEFAULT 0, notes TEXT);
+  catalog_no INTEGER, aliases TEXT, working TEXT, dropbox TEXT, pilot INTEGER DEFAULT 0, notes TEXT, checker_options TEXT);
 CREATE TABLE IF NOT EXISTS files (
   id INTEGER PRIMARY KEY, path TEXT UNIQUE, root_kind TEXT, folder_book TEXT, rel TEXT, name TEXT,
   ext TEXT, kind TEXT, size INTEGER, mtime REAL, sha256 TEXT, fp_method TEXT, present INTEGER DEFAULT 1,
@@ -136,6 +139,9 @@ CREATE TABLE IF NOT EXISTS production_results (
   id INTEGER PRIMARY KEY, code TEXT, file_id INTEGER, name TEXT, sha256 TEXT, kind TEXT, result TEXT, detail TEXT, basis TEXT,
   note TEXT, at TEXT, by TEXT, withdrawn_at TEXT, withdrawn_note TEXT);
 CREATE INDEX IF NOT EXISTS production_results_file ON production_results(file_id);
+CREATE TABLE IF NOT EXISTS papers (
+  id INTEGER PRIMARY KEY, path TEXT UNIQUE, name TEXT, folder TEXT, ext TEXT, size INTEGER, mtime REAL, sha256 TEXT,
+  words INTEGER, title TEXT, seen TEXT, present INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS repairs (
   id INTEGER PRIMARY KEY, code TEXT, unit TEXT, base_accepted_id INTEGER, base_sha256 TEXT, base_name TEXT,
   base_paragraphs INTEGER, extract_version INTEGER, allowed TEXT, protected TEXT, checks TEXT, note TEXT, created TEXT, by TEXT,
@@ -227,6 +233,13 @@ def _migrate(con) -> None:
               SELECT id, round_id, reviewer, file_name, file_sha, scope, coverage, received, note FROM reviews_old;
             DROP TABLE reviews_old;""")
     con.execute("CREATE INDEX IF NOT EXISTS issues_key ON issues(code, import_key)")
+    bcols = {r[1] for r in con.execute("PRAGMA table_info(books)")}
+    if "conversation" not in bcols:       # 0.4.15: the working conversation for the book (Resume screen)
+        con.execute("ALTER TABLE books ADD COLUMN conversation TEXT")
+    if "checker_options" not in bcols:
+        con.execute("ALTER TABLE books ADD COLUMN checker_options TEXT")
+    if "citation_style" not in bcols:     # 0.4.18: Jason's citation style for the book (None = not checked)
+        con.execute("ALTER TABLE books ADD COLUMN citation_style TEXT")
     fcols = {r[1] for r in con.execute("PRAGMA table_info(files)")}
     if "type_no" not in fcols:
         con.execute("ALTER TABLE files ADD COLUMN type_no INTEGER")

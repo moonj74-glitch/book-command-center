@@ -1,4 +1,4 @@
-# Book Command Center (version 0.4.14)
+# Book Command Center (version 0.4.19)
 
 The Book Command Center is a record of Jason Moon's books, the files that make them up, and the decisions made about them. It runs on your own PC. The dashboard opens in your web browser, but nothing goes on the internet: it runs only on this computer.
 
@@ -43,6 +43,47 @@ The Book Command Center is a record of Jason Moon's books, the files that make t
   - CSV files have one row per observation, with `finding_key`, `observation_key` and `review_key`.
   - "No open issues" is no longer confused with "review complete". While reviews are missing or partial, the page says **"Review incomplete: no open issues recorded yet"** and lists what is missing.
   - A manuscript fingerprint found only by file name in the folder scan is shown as **unverified** until you confirm on the round that it is the file the reviewers received.
+**New in 0.4.19 (December 5): a direct connection for Claude Desktop, Claude Code and Codex**
+
+The AIs on this PC can now connect to the program directly (Plan v2, Phase 4), instead of being given web addresses. The connection has no access of its own: an AI can do exactly what the local AI interface allows and nothing more. It can read the catalog, the books, search and the record, and send a work receipt for its own assignment. Accepting, approving, unlocking, moving, renaming, deleting, uploading and publishing stay yours, in the dashboard. It never sends original files, only their text.
+
+**To connect an AI app** (you do this; the program changes no app's settings). The program must be running for the AI to reach it.
+
+- **Claude Desktop:** Settings → Developer → Edit Config, and add to `claude_desktop_config.json`:
+  ```json
+  {"mcpServers": {"book-command-center": {"command": "py", "args": ["-3", "C:\\Users\\jason\\Documents\\Book Command Center\\bookcc\\mcp_server.py"]}}}
+  ```
+  (If the file already has `mcpServers`, add the `book-command-center` entry inside it.) Then restart Claude Desktop.
+- **Claude Code:** in a terminal: `claude mcp add book-command-center -- py -3 "C:\Users\jason\Documents\Book Command Center\bookcc\mcp_server.py"`
+- **Codex:** add to `%USERPROFILE%\.codex\config.toml`:
+  ```toml
+  [mcp_servers.book-command-center]
+  command = "py"
+  args = ["-3", "C:\\Users\\jason\\Documents\\Book Command Center\\bookcc\\mcp_server.py"]
+  ```
+
+**New in 0.4.18 (December 4): across books, and citation checks for each book**
+
+- **Across books** (in the menu under Books): click **Compare the books now** to see passages that appear in more than one book, side by side, with how much they have in common: a case study or a paragraph you used twice. It reads the accepted text of every book and changes nothing. It finds near-word-for-word reuse (eight words in a row in common); a passage rewritten in other words isn't found.
+- **Citations** (a new section on each book page): choose how the book cites its sources. Nothing is checked until you do. With **note numbers in the text and a Notes section at the end of each chapter**, **Check the accepted parts** shows, for each chapter, whether the numbers run 1, 2, 3 in the text and in the Notes, whether every number has its note and every note its number, any empty note, and any note citing a source you excluded or found disproven. It checks the numbering and the register, not whether each note supports its claim. Word's own footnotes aren't read as text, so a chapter that uses them shows no note numbers.
+
+**New in 0.4.17 (December 4): Word reports**
+
+- On a book's **Resume** screen, **Make a Word report** writes everything about the book to a Word file: where it stands, holds, the next action, what waits on you and on the AIs, every part with its accepted file and evidence, review issues, whole-book files and their release state, and the sources you excluded or found disproven.
+- It goes to the export folder's `Reports` folder, never into a book's folders, under a new name each time, so an earlier report is never replaced. It is a snapshot: it approves, publishes and sends nothing.
+
+**New in 0.4.16 (December 4): the paper library and Zotero**
+
+A new page, **Papers** (in the menu under Books), searches your own papers and your Zotero library together. Type a phrase you remember.
+
+- **Your papers:** name the folders that hold them in `config.json` as `papers_folders`, then click **Read the paper folders now**. They are read only (names, dates, fingerprints and text for search), never changed or moved. Only changed papers are read again. A folder that can't be reached keeps its papers on the list.
+- **Zotero:** put Zotero's data directory in `config.json` as `zotero_dir`. Your Zotero library is opened read-only, so Zotero can stay open and nothing in it is ever changed. Each result has a **Show in Zotero** link.
+- AIs on this PC can search both at `/api/papers?q=PHRASE`.
+
+**New in 0.4.15 (December 4): the Resume screen**
+
+Each book page has a **Resume this book** button (Pitch and Plan v2, section 5.4). The screen shows, in one place: the stage and the accepted parts with their evidence, holds, the next authorized action, what waits on you (each item links to where you decide it), what waits on an AI, what was done last, the working conversation (you can save its link there), the folders, and a button that makes a Resume handoff packet (every file in it is read first; one that can't be read is named as missing).
+
 **New in 0.4.14 (November 24): source records, so excluded and disproven sources stay out**
 
 Each book page has a new section, **Sources** (Plan v2, section 5.10): the book's research sources, kept apart from your own papers and the dossiers.
@@ -375,7 +416,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
 ## Install or update
 
 1. Close Book Command Center (its black window).
-2. Unzip **Book-Command-Center-0.4.14.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.14`.
+2. Unzip **Book-Command-Center-0.4.19.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.19`.
 3. In that folder, double-click **Install or Update.bat**. It installs into `C:\Users\jason\Documents\Book Command Center`:
    - It stops if BCC is still running.
    - It backs up the database, the vault of accepted files, `config.json` and the current program into `data\backups\pre-update ... .zip`, and proves that backup before changing anything.
@@ -383,7 +424,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
    - It starts the installed copy on a spare port and checks the version, every record and real requests, then runs the tests. If any check fails, it puts the previous version back from the backup by itself.
    - If it finds no Book Command Center in that folder, it stops and asks before making a new, empty one (and names the OneDrive Documents folder if one is there). To update a copy kept somewhere else, give its folder: `Install or Update.bat "D:\Somewhere\Book Command Center"`.
 4. Double-click **Start Book Command Center.bat**. Leave the black window open while you use it.
-5. Check the result: the window ends with "Done. Book Command Center 0.4.14 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
+5. Check the result: the window ends with "Done. Book Command Center 0.4.19 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
 
 To undo an update later: `py -3 -m bookcc.install --restore "data\backups\pre-update ... .zip"` in the program folder. (If Windows says `py` is not recognized, type the full path of Python instead of `py -3`; the System page shows it.) It puts back that backup's program, database, vault and settings, and takes out only the files that update added.
 
@@ -435,6 +476,8 @@ A first install copies `config.example.json` to `config.json`. Updates never cha
 - **`handoff_dir`:** where handoff packets go. Its parent folder must already exist.
 - **`export_dir`:** where the catalog is written. To let ChatGPT and Perplexity read it through Dropbox, set it to, for example: `C:\\Users\\jason\\Dropbox\\Moon Book\\00 Catalog and Project Control\\Live Catalog`
 - **`scan_downloads`:** leave this `false`. Downloads is only a fallback.
+- **`papers_folders`:** the folders that hold your own papers, for the Papers page (0.4.16), for example `["C:\\Users\\jason\\Dropbox\\Moon Book\\Loose Papers"]`. Read-only.
+- **`zotero_dir`:** Zotero's data directory (in Zotero: Edit, Settings, Advanced, Files and Folders), for example `"C:\\Users\\jason\\Zotero"`. Read-only (0.4.16).
 - **`epubcheck_jar`:** for the **Run EPUBCheck** button (0.4.13). Install Java, download EPUBCheck from w3c.github.io/epubcheck, unzip it, and put the path of `epubcheck.jar` here, for example `"C:\\Users\\jason\\epubcheck\\epubcheck.jar"`. Left as `null`, the button explains this and records nothing.
 
 Book codes follow the Book File Naming Standard v1.2 (in `docs`): for example ODF = Ordinary Defiance and NSH = Natural Shaman. Inside the Master Publishing Register only, its "OD" and "NSH" mean Ordinary Defiance and Not So Human After All, and the program reads them that way.
@@ -528,6 +571,11 @@ The 0.4.5 tests:
 - `tests/test_cloud_security.py`, `tests/test_restore_security.py`: the twelve security repairs, with signing in, oversized and malformed requests, unsafe paths, archives and restores.
 - `tests/test_roundtrip_synthetic.py`: a backup and restore of a made-up record, and the example catalog.
 - `tests/test_release_048.py` (0.4.8): one or more tests for each repair from the second review; each fails on 0.4.7.
+- `tests/test_release_0419.py` (0.4.19): the direct AI connection: the conversation an AI app has with it, only `/api` paths and never original files, a clear answer when the program isn't running, it runs from any folder, and, end to end against the real dashboard on a free port, an AI reads through it but a receipt with a wrong token changes nothing.
+- `tests/test_release_0418.py` (0.4.18): across books (a passage in two books is found, other text isn't, and the page shows them side by side) and citation checks (nothing checked until a style is chosen, notes in order, numbers out of order or missing, an empty note, a note citing a disproven source, and the book and check pages).
+- `tests/test_release_0417.py` (0.4.17): Word reports: the report holds the book's state and is a well-formed Word file, a new name each time, nothing written into the book's folder.
+- `tests/test_release_0416.py` (0.4.16): the paper library and Zotero: a remembered phrase finds the paper, only changed papers are read again, gone ones are marked but an unreachable folder keeps its papers, the folders are never changed, and a miniature Zotero library is searched read-only (attachments and deleted items left out).
+- `tests/test_release_0415.py` (0.4.15): the Resume screen shows the book's state and changes nothing, says AIs will ask first when no action is authorized, and the working conversation is a link only when it is a web address.
 - `tests/test_release_0414.py` (0.4.14): source records: an import adds and a repeat changes nothing, a changed entry and an AI's status suggestion wait for you, your status needs a reason and can be limited to parts, a dossier citing an excluded or disproven source is named (also across books), a bad or changed file is refused whole, and the API and book page.
 - `tests/test_release_0413.py` (0.4.13): production results: EPUBCheck (mocked), the reading inspection and the release approval of one exact file, an approval refused while a result is missing or failed, punctuation differences needing your tick, results belonging to the exact file, and an approval lapsing when a part changes.
 - `tests/test_release_0412.py` (0.4.12): source fidelity: the accepted text in production dress matches (a contents page and added note numbers too), an older chapter fails and is named, a changed word, missing or added text and chapters out of order fail, a book without every part accepted can't be checked, research PDFs aren't candidates, a changed number, words glued to a chapter opening and a repeated paragraph fail, and the page changes nothing.

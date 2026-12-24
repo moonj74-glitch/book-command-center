@@ -15,7 +15,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from . import clearance, handoff, outputs, repair
+from . import checker_handoff, clearance, handoff, outputs, repair
 from .db import STAGES, has_fts, log, meta_get, meta_set, now
 from .scan import long_path, read_text, sha256
 
@@ -347,6 +347,21 @@ def mark_checks_stale(con, code, reason):
     con.execute("UPDATE checks SET stale_at=?, stale_reason=? WHERE code=? AND stale_at IS NULL", (now(), reason, code))
 
 
+def set_checker_options(con, code, options):
+    options = checker_handoff.validate_options(options)
+    row = con.execute("SELECT checker_options FROM books WHERE code=?", (code,)).fetchone()
+    if row is None:
+        raise ValueError("No such book.")
+    before = row["checker_options"]
+    after = json.dumps(options, ensure_ascii=False, sort_keys=True) if options else None
+    if before != after:
+        con.execute("UPDATE books SET checker_options=? WHERE code=?", (after, code))
+        mark_checks_stale(con, code, "Publishing Checker options changed")
+        log(con, "Jason", "set Publishing Checker options", code, before=before, after=after)
+        con.commit()
+    return options
+
+
 def check_state(con, chk) -> dict:
     """A check is current only if every accepted file it used is still the accepted one."""
     if chk is None:
@@ -357,6 +372,18 @@ def check_state(con, chk) -> dict:
         inp = json.loads(chk["inputs"] or "{}")
     except ValueError:
         inp = {}
+    try:
+        options = checker_handoff.book_options(con, chk["code"])
+        evidence = inp.get("checker_handoff", {})
+        if evidence.get("options", {}) != options:
+            return {"state": "stale", "why": "Publishing Checker options changed since this check ran"}
+        if evidence:
+            from .security import bounded_read, connection_config, contained
+            manifest = contained(Path(connection_config(con)["_data"]) / "vault", inp["manifest"])
+            if hashlib.sha256(bounded_read(manifest)).hexdigest() != evidence["manifest_sha256"]:
+                return {"state": "stale", "why": "the recorded Checker manifest changed"}
+    except (KeyError, OSError, TypeError, ValueError, AttributeError):
+        return {"state": "stale", "why": "the Checker options or run manifest could not be verified"}
     now_acc = {r["unit"]: r["sha256"] for r in con.execute(
         "SELECT unit, sha256 FROM accepted WHERE code=? AND superseded_at IS NULL", (chk["code"],))}
     used = {p["unit"]: p["sha256"] for p in inp.get("parts", [])}
@@ -465,7 +492,8 @@ def build_manifest(con, cfg, code: str) -> dict:
     if not_acc and not expected:
         problems.append("Chapters found but not accepted yet: " + ", ".join(map(str, not_acc)))
     manifest = {"manifest_version": 1, "title": f"{book['title']} ({code}), accepted parts as of {now()}",
-                "sources_include_heading": True, "chapters": chapters}
+                "sources_include_heading": True, "chapters": chapters,
+                **checker_handoff.book_options(con, code)}
     base.mkdir(parents=True, exist_ok=True)
     path = base / "publishing-checker-manifest.json"
     path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -529,7 +557,18 @@ def run_check(con, cfg, code: str) -> dict:
     except (ValueError, OSError) as exc:
         return {"result": "NOT RUN", "message": f"The accepted manuscript could not be verified: {exc}", **man}
     checker = cfg.get("publishing_checker_dir")
-    if not checker or not os.path.isdir(os.path.join(checker, "publishing_checker")):
+    options = checker_handoff.book_options(con, code)
+    package = None
+    manifest_sha256 = None
+    handoff_evidence = None
+    if options:
+        try:
+            package = checker_handoff.pinned_package(cfg)
+            frozen, manifest_sha256 = checker_handoff.freeze_manifest(cfg, man["path"], options)
+            man["path"] = str(frozen)
+        except (OSError, TypeError, ValueError) as exc:
+            return {"result": "NOT RUN", "message": str(exc), **man}
+    elif not checker or not os.path.isdir(os.path.join(checker, "publishing_checker")):
         return {"result": "NOT RUN", "message": f"Publishing Checker not found at {checker}", **man}
     reports = Path(cfg["_data"]) / "reports"
     reports.mkdir(parents=True, exist_ok=True)
@@ -541,9 +580,18 @@ def run_check(con, cfg, code: str) -> dict:
     rpt, k = reports / f"{base_name}.txt", 2
     while rpt.exists():
         rpt, k = reports / f"{base_name} ({k}).txt", k + 1
-    proc = subprocess.run([sys.executable, "-m", "publishing_checker", man["path"], str(manuscript_path), "--save-report", str(rpt)],
-                          cwd=checker, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
-                          env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))   # Windows pipes are not UTF-8
+    if package is not None:
+        try:
+            proc, handoff_evidence = checker_handoff.run_pinned(
+                package, Path(man["path"]), manifest_sha256, options, manuscript_path, rpt)
+            if checker_handoff.book_options(con, code) != options:
+                raise ValueError("Checker options changed while the check was running.")
+        except (OSError, TypeError, ValueError, subprocess.TimeoutExpired) as exc:
+            return {"result": "NOT CERTIFIED", "certified": False, "message": str(exc), **man}
+    else:
+        proc = subprocess.run([sys.executable, "-m", "publishing_checker", man["path"], str(manuscript_path), "--save-report", str(rpt)],
+                              cwd=checker, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+                              env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"))   # Windows pipes are not UTF-8
     report_text = ""
     try:
         report_text = rpt.read_text(encoding="utf-8", errors="replace")
@@ -571,6 +619,8 @@ def run_check(con, cfg, code: str) -> dict:
               "checker_result": raw, "coverage": coverage, "expected_parts": expected_parts(con, code),
               "parts": [dict(unit=a["unit"], sha256=a["sha256"]) for a in con.execute(
                   "SELECT unit, sha256 FROM accepted WHERE code=? AND superseded_at IS NULL", (code,))]}
+    if handoff_evidence is not None:
+        inputs["checker_handoff"] = handoff_evidence
     mark_checks_stale(con, code, "a newer check was run")
     con.execute("INSERT INTO checks(code,kind,at,result,exit_code,report_path,inputs,certified,problems) VALUES(?,?,?,?,?,?,?,?,?)",
                 (code, "Publishing Checker", now(), result, proc.returncode, str(rpt), json.dumps(inputs),

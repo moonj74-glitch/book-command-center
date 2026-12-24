@@ -11,7 +11,7 @@ import json
 import os
 import urllib.parse
 
-from . import __version__, access, assign, clearance, handoff, logic, reading, repair, research, resume, sources
+from . import __version__, access, assign, clearance, handoff, logic, papers, reading, repair, research, resume, sources, zotero
 from .db import install_id, meta_get
 from .scan import read_text
 
@@ -19,6 +19,7 @@ ENDPOINTS = {
     "/api": "this index",
     "/api/books": "every registered book: code, title, aliases, stage, folders, access",
     "/api/repair/ID": "a surgical repair order: base file and fingerprint, the paragraphs that may change, the protected ones, Jason's acceptance checks, the rules, and the base paragraphs numbered",
+    "/api/papers?q=PHRASE": "Jason's own papers containing the phrase (name, path, a snippet), and matching items in his Zotero library (title, authors, year, DOI); read-only",
     "/api/sources/CODE": "the book's source register: each source's details, the claims it supports, and its status (in use, excluded with the parts it is excluded for, or disproven) with Jason's reason; plus sources disproven in other books",
     "/api/research/CODE": "research dossiers: structure check (sections present, missing, empty) and Jason's readiness decision; no text",
     "/api/book/CODE": "one book: outline, parts (accepted vs newest), folders, holds, next authorized action, decisions, open work, packets",
@@ -267,6 +268,13 @@ def route(con, path, query):
             return 200, accepted_original(con, parts[1], parts[3])
         if parts[0] == "repair" and len(parts) == 2:
             return 200, repair.card(con, int(parts[1].upper().lstrip("RP")))
+        if parts == ["papers"]:
+            try:
+                z = zotero.search(CFG or {}, q("q"))
+            except ValueError as ex:
+                z = str(ex)
+            return 200, {"papers": [{"name": r["name"], "title": r["title"], "path": r["path"], "words": r["words"],
+                                     "snippet": r["snip"]} for r in papers.search(con, q("q"))], "zotero": z}
         if parts[0] == "sources" and len(parts) == 2:
             return 200, sources.api(con, _book(con, parts[1])["code"])
         if parts[0] == "research" and len(parts) == 2:

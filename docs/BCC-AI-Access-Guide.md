@@ -1,4 +1,4 @@
-# Book Command Center: AI Access Guide (version 0.4.14)
+# Book Command Center: AI Access Guide (version 0.4.19)
 
 This guide is for the AIs that work on Jason Moon's books (ChatGPT, Claude, Perplexity and others). It explains how to get a book's actual files from the Book Command Center (BCC), how to resume work without rereading what hasn't changed, how to report finished work, and the rules that come with all of it.
 
@@ -164,6 +164,7 @@ An AI with a browser or shell on Jason's PC (Claude Desktop, Codex) can ask BCC 
 | `GET /api/book/CODE/accepted/UNIT` | The accepted version of a part (`M` for the full manuscript): its record and the text of the exact accepted file |
 | `GET /api/book/CODE/accepted/UNIT/original` | The accepted file itself, checked against its fingerprint |
 | `GET /api/repair/RP<n>` | A surgical repair order from Jason: the base file and fingerprint, the paragraphs you may change, the protected ones, his acceptance checks, the rules, and the base paragraphs numbered. Change only those paragraphs; return the whole file and a CHANGES record. A change outside them blocks acceptance. |
+| `GET /api/papers?q=PHRASE` | Jason's own papers containing the phrase (name, path, a snippet), and matching items in his Zotero library (title, authors, year, DOI, collections). Read-only. |
 | `GET /api/sources/CODE` | The book's source register: each source's details, the claims it supports, and its status (in use; excluded, for the whole book or only some parts; or disproven) with Jason's reason, plus sources disproven in his other books. Read it before researching, and don't cite an excluded or disproven source. To add sources or suggest a status, write `CODE SOURCES.json` (`docs/Sources-Import-Format.md`); only Jason sets a status. |
 | `GET /api/research/CODE` | Each research dossier (named `RES`): the structure check (sections present, missing, heading only) and Jason's readiness decision, and whether that decision is for the file as it is now. Never the text; read a dossier with `/api/read`. The check is not a verification of the research. |
 | `GET /api/search?q=WORDS&book=CODE` | Matching chapters, research and reviews |
@@ -186,3 +187,22 @@ This needs a shell in the program folder. Files can only be requested by their B
 - Watching folders automatically, or anything that runs in the background or uses paid services.
 
 A full review with no required source material, a missing required chapter, or `claims.complete` other than `true` fails validation. Receipt templates start with `complete: false`; set it to true only after completing the work. Reusing a receipt key with altered coverage or claims is refused. Jason's acceptance rechecks the recorded inputs and refuses withdrawn assignments.
+
+## Direct connection (MCP, 0.4.19)
+
+Claude Desktop, Claude Code and Codex on this PC can connect through `bookcc\mcp_server.py`, a bridge to the running program with no access of its own. It offers two tools: `bcc_get` (any `/api` path above, read-only; original files are refused, read their text instead) and `bcc_submit_receipt` (a work receipt for your own assignment, the same as `POST /api/receipts`). Start with `bcc_get /api/resume/CODE?task=...&ai=NAME`.
+
+**To connect an AI app** (you do this; the program changes no app's settings). The program must be running for the AI to reach it.
+
+- **Claude Desktop:** Settings → Developer → Edit Config, and add to `claude_desktop_config.json`:
+  ```json
+  {"mcpServers": {"book-command-center": {"command": "py", "args": ["-3", "C:\\Users\\jason\\Documents\\Book Command Center\\bookcc\\mcp_server.py"]}}}
+  ```
+  (If the file already has `mcpServers`, add the `book-command-center` entry inside it.) Then restart Claude Desktop.
+- **Claude Code:** in a terminal: `claude mcp add book-command-center -- py -3 "C:\Users\jason\Documents\Book Command Center\bookcc\mcp_server.py"`
+- **Codex:** add to `%USERPROFILE%\.codex\config.toml`:
+  ```toml
+  [mcp_servers.book-command-center]
+  command = "py"
+  args = ["-3", "C:\\Users\\jason\\Documents\\Book Command Center\\bookcc\\mcp_server.py"]
+  ```
