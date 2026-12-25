@@ -1,4 +1,4 @@
-# Book Command Center (version 0.4.21)
+# Book Command Center (version 0.4.22)
 
 The Book Command Center is a record of Jason Moon's books, the files that make them up, and the decisions made about them. It runs on your own PC. The dashboard opens in your web browser, but nothing goes on the internet: it runs only on this computer.
 
@@ -43,6 +43,13 @@ The Book Command Center is a record of Jason Moon's books, the files that make t
   - CSV files have one row per observation, with `finding_key`, `observation_key` and `review_key`.
   - "No open issues" is no longer confused with "review complete". While reviews are missing or partial, the page says **"Review incomplete: no open issues recorded yet"** and lists what is missing.
   - A manuscript fingerprint found only by file name in the folder scan is shown as **unverified** until you confirm on the round that it is the file the reviewers received.
+**New in 0.4.22 (December 25): the dashboard always says what happened**
+
+- **Every page shows its message.** On a whole-book file's results page, History, Flags, Search, Across books, Physical lookups and a few others, the answer to a button was lost: a refused release approval, an EPUBCheck result or a Verify that found something came back to a page that said nothing.
+- **Long messages:** a Verify that names hundreds of files shows the first part. It used to end on an error page, although the work was done.
+- **Filters stay:** after you save an issue, or use a button at the top, the page comes back with the filter or search you had.
+- **Publishing Checker 1.9.0 and 1.9.1** are accepted for books with saved Checker options. Only the December 18 build was, so those checks would refuse to run with the newer Checker.
+
 **New in 0.4.21 (December 25): EPUB chapters and listening ZIP names**
 
 - **EPUBs:** a chapter whose file name inside the EPUB has a space or an accent was left out without a word, so its search, and the check of an EPUB against your accepted parts, treated it as missing. It is read now.
@@ -431,7 +438,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
 ## Install or update
 
 1. Close Book Command Center (its black window).
-2. Unzip **Book-Command-Center-0.4.21.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.21`.
+2. Unzip **Book-Command-Center-0.4.22.zip** anywhere, for example in Downloads (right-click → Extract All). It makes a folder named `Book Command Center 0.4.22`.
 3. In that folder, double-click **Install or Update.bat**. It installs into `C:\Users\jason\Documents\Book Command Center`:
    - It stops if BCC is still running.
    - It backs up the database, the vault of accepted files, `config.json` and the current program into `data\backups\pre-update ... .zip`, and proves that backup before changing anything.
@@ -439,7 +446,7 @@ Claude reported the following 0.4.0 measurement on a 91,000-word stand-in book w
    - It starts the installed copy on a spare port and checks the version, every record and real requests, then runs the tests. If any check fails, it puts the previous version back from the backup by itself.
    - If it finds no Book Command Center in that folder, it stops and asks before making a new, empty one (and names the OneDrive Documents folder if one is there). To update a copy kept somewhere else, give its folder: `Install or Update.bat "D:\Somewhere\Book Command Center"`.
 4. Double-click **Start Book Command Center.bat**. Leave the black window open while you use it.
-5. Check the result: the window ends with "Done. Book Command Center 0.4.21 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
+5. Check the result: the window ends with "Done. Book Command Center 0.4.22 is installed", the version, the record counts and the test summary. The same report is in `data\install-log.txt`. If it says FAILED, the reason is shown and the previous version is back in place.
 
 To undo an update later: `py -3 -m bookcc.install --restore "data\backups\pre-update ... .zip"` in the program folder. (If Windows says `py` is not recognized, type the full path of Python instead of `py -3`; the System page shows it.) It puts back that backup's program, database, vault and settings, and takes out only the files that update added.
 
@@ -588,6 +595,7 @@ The 0.4.5 tests:
 - `tests/test_release_048.py` (0.4.8): one or more tests for each repair from the second review; each fails on 0.4.7.
 - `tests/test_release_0419.py` (0.4.19): the direct AI connection: the conversation an AI app has with it, only `/api` paths and never original files, a clear answer when the program isn't running, it runs from any folder, and, end to end against the real dashboard on a free port, an AI reads through it but a receipt with a wrong token changes nothing.
 - `tests/test_release_0420.py` (0.4.20): the repairs above, each failing on 0.4.19
+- `tests/test_release_0422.py` (0.4.22): every page shows its message, long messages, filters kept, and the known Publishing Checker builds
 - `tests/test_release_0421.py` (0.4.21): EPUB chapters with a space or accent in the file name, non-breaking hyphens, listening ZIP names
 - `tests/test_release_0418.py` (0.4.18): across books (a passage in two books is found, other text isn't, and the page shows them side by side) and citation checks (nothing checked until a style is chosen, notes in order, numbers out of order or missing, an empty note, a note citing a disproven source, and the book and check pages).
 - `tests/test_release_0417.py` (0.4.17): Word reports: the report holds the book's state and is a well-formed Word file, a new name each time, nothing written into the book's folder.

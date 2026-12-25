@@ -13,8 +13,13 @@ from pathlib import Path
 from .security import bounded_read, contained, local_path
 
 OPTION_KEYS = ("epub_leave_out", "approved_headers_footers")
-# SHA-256 of the sorted relative Python-file/SHA-256 inventory verified Dec 18.
-VERIFIED_CHECKER_SHA256 = "11656c206a448320ded3eac286baae5e4ab85e6114adf4f2f5c4f56b0ae488ec"
+# SHA-256 of the sorted relative Python-file/SHA-256 inventory of each Checker build that passed
+# tests/test_checker_handoff.py itself (set BCC_TEST_CHECKER to its source). Add a build only after that.
+VERIFIED_CHECKERS = {
+    "11656c206a448320ded3eac286baae5e4ab85e6114adf4f2f5c4f56b0ae488ec": "1.8.0 (Dec 18)",
+    "57139c67615aa131e5e501c8c3349fd7999e289562fd4eec8b269dd8a7e088c8": "1.9.0 (Dec 23, commit 5ea160f)",
+    "0554f49ac50095ef23a7d448b4284c7714bfc682c362b5780eab7de6d2f04494": "1.9.1 (Dec 24, commit 6116673)",
+}
 MARKER = "BCC_CHECKER_HANDOFF: "
 
 
@@ -54,6 +59,10 @@ def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _fingerprint(files):
+    return _sha(json.dumps({k: _sha(v) for k, v in files.items()}, sort_keys=True).encode())
+
+
 def pinned_package(cfg):
     root = local_path(cfg.get("publishing_checker_dir") or "")
     package = contained(root, root / "publishing_checker")
@@ -65,13 +74,20 @@ def pinned_package(cfg):
         files[path.relative_to(root).as_posix()] = bounded_read(path)
     if "publishing_checker/__init__.py" not in files or "publishing_checker/manifest.py" not in files:
         raise ValueError("The selected Publishing Checker package is incomplete.")
-    fingerprint = _sha(json.dumps({k: _sha(v) for k, v in files.items()}, sort_keys=True).encode())
+    fingerprint = _fingerprint(files)
     expected = cfg.get("publishing_checker_sha256")
     if expected is None:
-        expected = VERIFIED_CHECKER_SHA256
-    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+        accepted = set(VERIFIED_CHECKERS)
+    elif isinstance(expected, str) and re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+        accepted = {expected.lower()}
+    else:
         raise ValueError("publishing_checker_sha256 must be a verified 64-character SHA-256 fingerprint.")
-    if fingerprint != expected.lower():
+    if fingerprint not in accepted:
+        # Git on Windows can write the same files with Windows line ends. The code is the same, so it is the same build.
+        files = {k: v.replace(b"\r\n", b"\n") for k, v in files.items()}
+        if _fingerprint(files) in accepted:
+            fingerprint = _fingerprint(files)
+    if fingerprint not in accepted:
         raise ValueError(f"The selected Publishing Checker is not the pinned compatible build "
                          f"(found {fingerprint}). Choose the verified source folder and matching fingerprint. "
                          "A version number alone is insufficient.")

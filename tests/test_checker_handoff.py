@@ -67,8 +67,8 @@ class Handoff(unittest.TestCase):
         inputs=json.loads(row["inputs"])
         receipt=inputs["checker_handoff"]
         self.assertEqual(receipt["options"],options)
-        self.assertEqual(receipt["checker_sha256"],checker_handoff.VERIFIED_CHECKER_SHA256)
-        self.assertEqual(receipt["version"],"1.8.0")
+        self.assertIn(receipt["checker_sha256"],checker_handoff.VERIFIED_CHECKERS)
+        self.assertEqual(receipt["version"],checker_handoff.VERIFIED_CHECKERS[receipt["checker_sha256"]].split()[0])
         self.assertEqual(receipt["manifest_sha256"],sha(Path(inputs["manifest"])))
         frozen=json.loads(Path(inputs["manifest"]).read_text("utf8"))
         self.assertEqual({k:frozen[k] for k in options},options)
@@ -104,7 +104,7 @@ class Handoff(unittest.TestCase):
         man=logic.build_manifest(self.con,self.cfg,"TST")
         path=Path(man["path"])
         frozen, manifest_hash=checker_handoff.freeze_manifest(self.cfg,path,OPTIONS)
-        evidence={"options":OPTIONS,"checker_sha256":checker_handoff.VERIFIED_CHECKER_SHA256,
+        evidence={"options":OPTIONS,"checker_sha256":next(iter(checker_handoff.VERIFIED_CHECKERS)),
                   "manifest_sha256":manifest_hash,"version":"1.8.0"}
         inputs={"manifest":str(frozen),"parts":[{"unit":"C1","sha256":sha(self.chapter)}],
                 "coverage":"full","checker_handoff":evidence}

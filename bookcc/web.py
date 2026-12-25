@@ -103,8 +103,14 @@ def _nav_counts():
             "folders": len(access.open_proposals(_con))}
 
 
+_answer = threading.local()        # the message in the address of the page being shown, for every page (see page)
+
+
 def page(title, body, msg=None, err=None, active=None):
+    """Every page shows the message it was opened with, whether or not its own function passes it on: a refused release
+    approval, for example, came back to a page that said nothing."""
     from . import __version__
+    msg, err = msg or getattr(_answer, "msg", None), err or getattr(_answer, "err", None)
     last = meta_get(_con, "last_scan", "never")
     counts = _nav_counts()
     nav = []
@@ -1980,6 +1986,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._session_ok():
             return self.send(AUTH_PAGE, 401)
         msg, err = (q.get("msg") or [None])[0], (q.get("err") or [None])[0]
+        _answer.msg, _answer.err = msg, err
         parts = [urllib.parse.unquote(p) for p in u.path.strip("/").split("/") if p]
         try:
             with LOCK:
@@ -2075,7 +2082,10 @@ class Handler(BaseHTTPRequestHandler):
         if f.get("token") != TOKEN:
             return self.send("Refused: this form did not come from the Book Command Center page.", 403, "text/plain")
         back = self.headers.get("Referer") or "/"
-        back = urllib.parse.urlparse(back).path or "/"
+        back = urllib.parse.urlparse(back)
+        # Back to the page as it was, its filter or search included; not an earlier message, and not a page that starts work.
+        keep = [(k, v) for k, v in urllib.parse.parse_qsl(back.query) if k not in ("msg", "err", "run", "check")]
+        back = (back.path or "/") + ("?" + urllib.parse.urlencode(keep) if keep else "")
         act = f.get("action")
         try:
             with LOCK:
@@ -2344,8 +2354,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def _with(path, msg=None, err=None):
-    q = {k: v for k, v in (("msg", msg), ("err", err)) if v}
-    return path + ("?" + urllib.parse.urlencode(q) if q else "")
+    q = {k: _short(v) for k, v in (("msg", msg), ("err", err)) if v}
+    return path + (("&" if "?" in path else "?") + urllib.parse.urlencode(q) if q else "")
+
+
+def _short(text, limit=2500):
+    """A message travels in the page's address, and an address over 64 KB is refused: the action was done, but all Jason
+    saw was "414 Request-URI Too Long" (a Verify that names hundreds of files, for example)."""
+    text = str(text)
+    return text if len(text) <= limit else text[:limit].rstrip() + f" … (cut short: {len(text) - limit:,} more characters)"
 
 
 _con = None

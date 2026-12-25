@@ -14,7 +14,7 @@
   "_export_dir": "Where the readable catalog (CATALOG.md + one page per book) is written. To share it with ChatGPT/Perplexity, change to e.g. C:\\Users\\jason\\Dropbox\\Moon Book\\00 Catalog and Project Control\\Live Catalog",
   "export_dir": "data/export",
   "publishing_checker_dir": "C:\\Users\\jason\\publishing-checker",
-  "_publishing_checker_sha256": "For explicit book options, null uses the verified December 18 Checker source fingerprint (compatible source: C:\\Users\\jason\\publishing-checker). Point publishing_checker_dir at that source folder, or set this to the SHA-256 inventory fingerprint of a separately verified compatible build. A version string alone is insufficient.",
+  "_publishing_checker_sha256": "For explicit book options, null accepts the verified Checker builds 1.8.0, 1.9.0 and 1.9.1 (compatible source: C:\\Users\\jason\\publishing-checker). Point publishing_checker_dir at that source folder, or set this to the SHA-256 inventory fingerprint of a separately verified compatible build. A version string alone is insufficient.",
   "publishing_checker_sha256": null,
   "_handoff_dir": "Where handoff packets for cloud AIs are written (the folder is created on first use; its parent must exist). Dropbox, so ChatGPT and other cloud AIs can be given access.",
   "handoff_dir": "C:\\Users\\jason\\Dropbox\\Moon Book\\00 Catalog and Project Control\\BCC Handoffs",
