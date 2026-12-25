@@ -1802,6 +1802,7 @@ def papers_page(q="", msg=None, err=None):
                   "<p class='small'>None set. Put the folders that hold your papers in config.json as <code>papers_folders</code>.</p>")
                + f"<p class='small'>{sm['papers']} paper(s) read"
                + (f", {sm['unreadable']} whose text couldn't be read" if sm["unreadable"] else "")
+               + (f", {sm['not_read_yet']} not read yet (only in the cloud, or in use)" if sm["not_read_yet"] else "")
                + f". Last read: {e((sm['indexed'] or 'never')[:16])}.</p>"
                + (form("papers_index", "Read the paper folders now", busy="Reading your papers… (the first time can take a while)")
                   if fl else "")
@@ -2166,6 +2167,8 @@ class Handler(BaseHTTPRequestHandler):
                     r = papers.index(_con, _cfg)
                     m = (f"Papers read: {r['added']} new, {r['changed']} changed, {r['unchanged']} unchanged"
                          + (f", {r['gone']} no longer there" if r["gone"] else "") + (f", {r['unreadable']} unreadable" if r["unreadable"] else "")
+                         + (f", {r['not_here']} only in the cloud (not downloaded)" if r["not_here"] else "")
+                         + (f", {r['not_opened']} couldn't be opened (in use?), to be tried again next time" if r["not_opened"] else "")
                          + ". Nothing was changed in the folders.")
                     return self.redirect(_with("/papers", msg=m, err=("Not reachable: " + "; ".join(r["missing"])) if r["missing"] else None))
                 if act == "import_sources":

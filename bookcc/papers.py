@@ -7,7 +7,7 @@ import os
 import sqlite3
 
 from .db import log, meta_get, meta_set, now
-from .scan import READABLE, long_path, read_text, sha256
+from .scan import READABLE, is_cloud_only, long_path, read_text, sha256
 
 SKIP_DIRS = {".git", "__pycache__", "$RECYCLE.BIN", "System Volume Information"}
 
@@ -27,13 +27,15 @@ def folders(cfg) -> list:
 
 
 def index(con, cfg, who="Jason") -> dict:
-    """Reads the paper folders, read-only. New and changed papers are read; papers no longer there are marked gone."""
+    """Reads the paper folders, read-only. New and changed papers are read; papers no longer there are marked gone.
+    A paper that is only in the cloud is listed and not downloaded, and one that can't be opened (in use, no access)
+    doesn't stop the rest: both have no fingerprint on record and are tried again at the next reading."""
     fl = folders(cfg)
     if not fl:
         raise ValueError('No paper folders are set. Put the folders that hold your papers in config.json as "papers_folders", '
                          'for example ["C:\\\\Users\\\\jason\\\\Dropbox\\\\Moon Book\\\\Papers"].')
     _ensure(con)
-    seen, counts, missing = set(), {"added": 0, "changed": 0, "unchanged": 0, "gone": 0, "unreadable": 0}, []
+    seen, counts, missing = set(), {"added": 0, "changed": 0, "unchanged": 0, "gone": 0, "unreadable": 0, "not_here": 0, "not_opened": 0}, []
     for root in fl:
         if not os.path.isdir(long_path(root)):
             missing.append(root)
@@ -51,25 +53,40 @@ def index(con, cfg, who="Jason") -> dict:
                     continue
                 seen.add(path)
                 old = con.execute("SELECT * FROM papers WHERE path=?", (path,)).fetchone()
-                if old and old["present"] and old["size"] == st.st_size and old["mtime"] == st.st_mtime:
+                if old and old["present"] and old["size"] == st.st_size and old["mtime"] == st.st_mtime \
+                        and old["sha256"]:
                     counts["unchanged"] += 1
                     continue
-                paras = read_text(path, ext)
+                away = is_cloud_only(st)
+                try:
+                    sha = None if away else sha256(path)
+                except OSError:
+                    sha = None
+                    if old and old["sha256"]:                   # in use for now: keep the last reading
+                        counts["not_opened"] += 1
+                        if not old["present"]:
+                            con.execute("UPDATE papers SET present=1 WHERE path=?", (path,))
+                        continue
+                if sha is None:
+                    counts["not_here" if away else "not_opened"] += 1
+                paras = read_text(path, ext) if sha else None
                 body = "\n".join(paras or [])
                 title = next((p.strip() for p in paras or [] if p.strip()), None)
-                row = (n, root, ext, st.st_size, st.st_mtime, sha256(path), len(body.split()) if paras else None,
+                row = (n, root, ext, st.st_size, st.st_mtime, sha, len(body.split()) if paras else None,
                        (title or "")[:200] or None, now())
                 if old:
                     con.execute("UPDATE papers SET name=?, folder=?, ext=?, size=?, mtime=?, sha256=?, words=?, title=?, "
                                 "seen=?, present=1 WHERE path=?", row + (path,))
-                    counts["changed" if old["present"] else "added"] += 1
+                    if sha:
+                        counts["changed" if old["present"] and old["sha256"] else "added"] += 1
                 else:
                     con.execute("INSERT INTO papers(name, folder, ext, size, mtime, sha256, words, title, seen, path, present) "
                                 "VALUES(?,?,?,?,?,?,?,?,?,?,1)", row + (path,))
-                    counts["added"] += 1
+                    if sha:
+                        counts["added"] += 1
                 con.execute("DELETE FROM paper_text WHERE path=?", (path,))
                 if paras is None:
-                    counts["unreadable"] += 1
+                    counts["unreadable"] += bool(sha)
                 else:
                     con.execute("INSERT INTO paper_text(path, name, body) VALUES(?,?,?)", (path, n, body))
     for r in con.execute("SELECT path, folder FROM papers WHERE present=1").fetchall():
@@ -112,5 +129,6 @@ def listing(con, limit=200) -> list:
 
 
 def summary(con) -> dict:
-    n = con.execute("SELECT COUNT(*), SUM(words IS NULL) FROM papers WHERE present=1").fetchone()
-    return {"papers": n[0] or 0, "unreadable": n[1] or 0, "indexed": meta_get(con, "papers_indexed")}
+    n = con.execute("SELECT COUNT(*), SUM(words IS NULL AND sha256 IS NOT NULL), SUM(sha256 IS NULL) FROM papers "
+                    "WHERE present=1").fetchone()
+    return {"papers": n[0] or 0, "unreadable": n[1] or 0, "not_read_yet": n[2] or 0, "indexed": meta_get(con, "papers_indexed")}

@@ -14,9 +14,10 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
-VERSION = "0.4.19"
+VERSION = "0.4.20"
 PROTOCOL = "2025-06-18"
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -46,6 +47,8 @@ def port() -> int:
 
 
 def _http(method, path, body=None):
+    # An AI writes searches as words ("/api/search?q=the river froze"): spaces and accents have to be coded for the web.
+    path = urllib.parse.quote(path.strip(), safe="/?&=%:,;+@!$'()*~[]")
     req = urllib.request.Request(f"http://127.0.0.1:{port()}{path}", method=method,
                                  data=None if body is None else json.dumps(body).encode("utf-8"),
                                  headers={"Content-Type": "application/json"} if body is not None else {})
@@ -112,6 +115,9 @@ def main(inp=sys.stdin, out=sys.stdout):
                                                               "error": {"code": -32600, "message": "Invalid request"}}
         except ValueError:
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        except Exception as ex:      # one odd request must not end the connection for the rest of the AI's session
+            reply = {"jsonrpc": "2.0", "id": msg.get("id"),
+                     "error": {"code": -32603, "message": f"That request couldn't be handled ({ex.__class__.__name__})."}}
         if reply is not None:
             out.write(json.dumps(reply) + "\n")
             out.flush()

@@ -220,6 +220,11 @@ def _barred(con, code, unit):
     return out
 
 
+def _whole(needle, low) -> bool:
+    """The DOI or address is in the text and doesn't run on into a longer one (…/12 isn't …/123)."""
+    return bool(re.search(re.escape(needle) + r"(?!\w)", low))
+
+
 def cited(con, code, unit, text) -> list:
     """Excluded or disproven sources a text cites: matched by DOI, else web address, else a title of four words or more."""
     if not text:
@@ -228,9 +233,9 @@ def cited(con, code, unit, text) -> list:
     hits = []
     for s in _barred(con, code, unit):
         how = None
-        if s["doi"] and norm_doi(s["doi"]) in low:
+        if s["doi"] and _whole(norm_doi(s["doi"]), low):
             how = "DOI"
-        elif s["url"] and norm_url(s["url"]) in low:
+        elif s["url"] and _whole(norm_url(s["url"]), low):
             how = "web address"
         elif len(_words(s["title"]).split()) >= 4 and f" {_words(s['title'])} " in words:
             how = "title only (a possible match: check it's the same edition)"

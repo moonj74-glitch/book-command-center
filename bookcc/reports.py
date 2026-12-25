@@ -51,6 +51,7 @@ class _Doc:
             return (f'<w:tc><w:p><w:pPr><w:spacing w:after="0"/></w:pPr><w:r>{b}<w:t xml:space="preserve">'
                     f'{escape(_xml_safe(str(t if t is not None else "")))}</w:t></w:r></w:p></w:tc>')
         self.body.append(f'<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:tblBorders>{border}</w:tblBorders></w:tblPr>'
+                         + "<w:tblGrid>" + f'<w:gridCol w:w="{10080 // len(head)}"/>' * len(head) + "</w:tblGrid>"
                          + "<w:tr><w:trPr><w:tblHeader/></w:trPr>" + "".join(cell(x, True) for x in head) + "</w:tr>"
                          + "".join("<w:tr>" + "".join(cell(x) for x in r) + "</w:tr>" for r in rows) + "</w:tbl>")
         self.p("")

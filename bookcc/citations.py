@@ -17,6 +17,8 @@ STYLES = {"chapter-notes": "Note numbers in the text and a Notes section at the 
           "none": "No citations (nothing to check)"}
 _HEAD = {"notes", "endnotes", "end notes", "chapter notes"}
 _MARK = re.compile(r"(?<=[^\W\d_]|[.,;:!?'\"”’)\]])(\d{1,3})(?=[\s.,;:!?)\]”’\"]|$)")
+# A number after these may be something else: 3.5, 1,200, 10:30, John 3:16, p.12, the summer of '69, "12 men".
+_UNSURE = re.compile(r"(?:\d[.,:]|\b(?:pp?|vv?|no|nos|ch|chs|vol|fig|cf|ca|c)\.|(?:^|[\s(\[])['\"\u2018\u2019\u201d])$", re.I)
 _NOTE = re.compile(r"\s*(\d{1,3})[.)]?(?:\s+(.*)|$)")
 
 
@@ -31,6 +33,18 @@ def set_style(con, code, style, who="Jason"):
     con.commit()
 
 
+def _markers(paras) -> list:
+    """The note numbers in the text, in order. A number that may be a decimal, a time, a Bible verse or a page counts
+    as a note only where it is the next one due and that note isn't found elsewhere in the text."""
+    found = [(int(m.group(1)), bool(_UNSURE.search(p[:m.start()]))) for p in paras for m in _MARK.finditer(p)]
+    sure = {n for n, unsure in found if not unsure}
+    out = []
+    for n, unsure in found:
+        if not unsure or (n not in sure and n == (out[-1] if out else 0) + 1):
+            out.append(n)
+    return out
+
+
 def _seq(nums):
     """The first place a list of numbers stops running 1, 2, 3…, or None."""
     for i, n in enumerate(nums, 1):
@@ -43,7 +57,7 @@ def check_text(paras) -> dict:
     """The chapter-notes check on one part's paragraphs (its first paragraph, the heading, is left out)."""
     heads = [i for i, p in enumerate(paras) if p.strip().casefold().rstrip(":") in _HEAD]
     cut = heads[-1] if heads else len(paras)
-    markers = [int(m) for p in paras[1:cut] for m in _MARK.findall(p)]
+    markers = _markers(paras[1:cut])
     notes = [(int(m.group(1)), (m.group(2) or "").strip()) for p in paras[cut + 1:] if p.strip() for m in [_NOTE.match(p)] if m]
     problems = []
     if markers and not heads:
