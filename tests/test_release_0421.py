@@ -39,6 +39,16 @@ class Reading(unittest.TestCase):
                                            '<w:t>one co</w:t><w:softHyphen/><w:t>operate</w:t></w:r></w:p></w:body></w:document>'})
         self.assertEqual(scan.docx_text(src), ["twenty-one cooperate"])
 
+    def test_a_moved_passage_is_read_once_where_it_is_now(self):
+        run = "<w:r><w:t>%s</w:t></w:r>"
+        moved = run % "Moved."
+        src = packed({"word/document.xml": f'<w:document xmlns:w="{W}"><w:body><w:p><w:moveFrom>{moved}</w:moveFrom>{run % "First."}</w:p>'
+                                           f'<w:p><w:moveTo>{moved}</w:moveTo><w:ins>{run % " Added."}</w:ins></w:p></w:body></w:document>'})
+        self.assertEqual(scan.docx_text(src), ["First.", "Moved. Added."])
+
+    def test_a_text_file_that_says_it_is_utf_16_is_read_as_that(self):
+        self.assertEqual(scan.plain_text_bytes("Caf\u00e9 one\nTwo".encode("utf-16")), ["Caf\u00e9 one", "Two"])
+
 
 class ListeningNames(unittest.TestCase):
     def name(self, unit, src, first="Chapter 1: Ice", total=12, ord_=1):

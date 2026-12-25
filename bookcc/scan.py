@@ -46,7 +46,8 @@ ROLE_FOLDERS = [
 def docx_text(src) -> list[str]:
     """src: a path or a file-like object. Each paragraph once, in document order. A text box (w:txbxContent, inside a
     paragraph's run) has paragraphs of its own: they follow the paragraph it is anchored in, as their own paragraphs,
-    and Word's legacy copy of the same text box (mc:Fallback beside mc:Choice) is skipped."""
+    and Word's legacy copy of the same text box (mc:Fallback beside mc:Choice) is skipped. A passage moved with tracked
+    changes on is read where it is now, not a second time where it was (w:moveFrom)."""
     with zipfile.ZipFile(src) as z:
         zip_admit(z)
         xml = zip_read(z, "word/document.xml")
@@ -58,7 +59,7 @@ def docx_text(src) -> list[str]:
 
         def walk(el):
             for ch in el:
-                if ch.tag == MC + "Fallback":
+                if ch.tag in (MC + "Fallback", W + "moveFrom"):
                     continue
                 if ch.tag == W + "p":            # a text box's paragraph: its own paragraph, not part of this one
                     inner.append(ch)
@@ -81,7 +82,7 @@ def docx_text(src) -> list[str]:
 
     def body(el):
         for ch in el:
-            if ch.tag == MC + "Fallback":
+            if ch.tag in (MC + "Fallback", W + "moveFrom"):
                 continue
             if ch.tag == W + "p":
                 paragraph(ch)
@@ -94,7 +95,8 @@ def docx_text(src) -> list[str]:
 def plain_text_bytes(raw: bytes) -> list[str]:
     if len(raw) > MAX_FILE:
         raise ValueError('Text file exceeds its size limit.')
-    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+    marked = raw.startswith((b"\xff\xfe", b"\xfe\xff"))         # Notepad's "Unicode": the file says it is UTF-16
+    for enc in (*(("utf-16",) if marked else ()), "utf-8-sig", "cp1252", "latin-1"):
         try:
             txt = raw.decode(enc)
             break

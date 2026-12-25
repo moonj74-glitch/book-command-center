@@ -46,7 +46,7 @@ The Book Command Center is a record of Jason Moon's books, the files that make t
 **New in 0.4.21 (December 25): EPUB chapters and listening ZIP names**
 
 - **EPUBs:** a chapter whose file name inside the EPUB has a space or an accent was left out without a word, so its search, and the check of an EPUB against your accepted parts, treated it as missing. It is read now.
-- **Word files:** a non-breaking hyphen (twenty-one typed with Ctrl+Shift+Hyphen) is kept. It used to disappear ("twentyone").
+- **Word files:** a non-breaking hyphen (twenty-one typed with Ctrl+Shift+Hyphen) is kept. It used to disappear ("twentyone"). A passage moved with tracked changes on is read once, where it is now, and a text file saved as "Unicode" (UTF-16) is read as text.
 - **Listening ZIP:** the files are named by your listening rule, `01 - CODE C1v2 - Title.docx`, `02 - …`, and the ZIP holds only the parts. The list of fingerprints is in the ZIP's comment and in the record. Listening ZIPs already built stay as they are.
 - The next folder scan reads every document's text again once, so it takes longer.
 
