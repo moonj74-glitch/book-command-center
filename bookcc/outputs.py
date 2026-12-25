@@ -22,7 +22,7 @@ from . import scan
 from .db import log, now
 from .security import accepted_bytes, contained, filesystem_path
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2          # 2 (0.4.21): the listening ZIP's names follow the Book Guide, and it holds only the parts
 KINDS = {"manuscript_txt": "Manuscript (.txt)", "manuscript_docx": "Manuscript (.docx)", "listening_zip": "Listening ZIP"}
 NOT_TEXT_PARTS = ("M", "COVER", "OUTLINE")          # never parts of an assembly (as in the checker manifest)
 _ZIP_DATE = (1980, 1, 1, 0, 0, 0)                   # fixed member dates make the same parts give the same bytes
@@ -86,16 +86,22 @@ def _safe(text, room=60) -> str:
     return re.sub(r"\s+", " ", text).strip(" .")[:room].rstrip(" .")
 
 
-def _member_name(p) -> str:
+def _member_name(p, total) -> str:
+    """Jason's listening ZIP rule (Book Guide v1.21): "01 - " before the file's own standard name, numbered in reading
+    order over every part, front and back matter too, all to the same width ("001 - " from 100 parts)."""
     a = p["accepted"]
-    ext = os.path.splitext(a["src_name"] or "")[1].lower()
-    title = _safe(a["first_line"]) or _safe(os.path.splitext(a["src_name"] or "")[0])
-    return f"{p['ord']:02d} {p['unit']}" + (f" - {title}" if title else "") + ext
+    stem, ext = os.path.splitext(a["src_name"] or "")
+    stem = re.sub(r"\s*\(\d{1,2}\)$", "", stem)                       # "(1)" of a repeat download
+    if not re.match(re.escape(f"{a['code']} {p['unit']}") + r"(?:v\d+)?(?= |$)", stem):
+        title = _safe(a["first_line"]) or _safe(stem)
+        stem = f"{a['code']} {p['unit']}" + (f" - {title}" if title else "")
+    return f"{p['ord']:0{max(2, len(str(total)))}d} - {_safe(stem, 110)}{ext.lower()}"
 
 
-def _zip_bytes(members) -> bytes:
+def _zip_bytes(members, comment=b"") -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as z:
+        z.comment = comment
         for name, data in members:
             info = zipfile.ZipInfo(name, _ZIP_DATE)
             info.compress_type = zipfile.ZIP_DEFLATED
@@ -201,7 +207,7 @@ def _render(con, cfg, kind, parts):
         except (ValueError, OSError) as exc:
             raise ValueError(f"{_labels()(p['unit'])}: the accepted file could not be verified ({exc}). Run Verify Record.")
     if kind == "listening_zip":
-        names = [_member_name(p) for p in parts]
+        names = [_member_name(p, len(parts)) for p in parts]
         if len({n.lower() for n in names}) != len(names):
             raise ValueError("Two parts would get the same name in the ZIP: " + ", ".join(names))
         manifest = {"book": parts[0]["accepted"]["code"] if parts else None, "format": FORMAT_VERSION,
@@ -209,8 +215,10 @@ def _render(con, cfg, kind, parts):
                     "parts": [{"ord": p["ord"], "unit": p["unit"], "file": n, "accepted_name": p["accepted"]["src_name"],
                                "sha256": p["accepted"]["sha256"], "words": p["accepted"]["words"]}
                               for p, n in zip(parts, names)]}
-        members = list(zip(names, datas)) + [("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8"))]
-        return _zip_bytes(members), names, []
+        # Only the parts are files in the ZIP, so a listening app reads nothing else. The list of fingerprints goes in the
+        # ZIP's comment (at most 65,535 bytes; BCC's own record has it too).
+        note = json.dumps(manifest, separators=(",", ":")).encode("ascii")
+        return _zip_bytes(zip(names, datas), note if len(note) <= 65535 else b""), names, []
     texts = [_part_text(p, d) for p, d in zip(parts, datas)]
     notes = [n for p, d in zip(parts, datas) for n in _left_out(p, d)]
     if kind == "manuscript_txt":
@@ -231,8 +239,7 @@ def _verify(kind, data, parts, names):
             from .security import xml_parse
             xml_parse(z.read("word/document.xml"))
             return
-        want = names + ["manifest.json"]
-        if z.namelist() != want:
+        if z.namelist() != names or sorted(names) != names:
             raise ValueError("The ZIP's contents are not the accepted parts in chapter-list order; nothing was recorded.")
         for p, n in zip(parts, names):
             if _sha(z.read(n)) != p["accepted"]["sha256"]:

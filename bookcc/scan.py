@@ -11,6 +11,7 @@ import hashlib
 import io
 import posixpath
 from html.parser import HTMLParser
+from urllib.parse import unquote
 import json
 import os
 import re
@@ -64,8 +65,10 @@ def docx_text(src) -> list[str]:
                     continue
                 if ch.tag == W + "t" and ch.text:
                     parts.append(ch.text)
-                elif ch.tag in (W + "tab", W + "br"):
+                elif ch.tag in (W + "tab", W + "br", W + "cr"):
                     parts.append(" ")
+                elif ch.tag == W + "noBreakHyphen":     # Ctrl+Shift+Hyphen: a real hyphen, kept as an element of its own
+                    parts.append("-")
                 walk(ch)
         walk(p)
         t = re.sub(r"\s+", " ", "".join(parts)).strip()
@@ -152,7 +155,9 @@ def epub_text(src) -> list[str]:
             items = {el.get("id"): el.get("href") for el in opf.iter() if el.tag.endswith("item")}
             for el in opf.iter():
                 if el.tag.endswith("itemref") and el.get("idref") in items:
-                    order.append(posixpath.normpath(posixpath.join(base, items[el.get("idref")])))
+                    # an address: "Chapter%201.xhtml" is the file "Chapter 1.xhtml"
+                    href = posixpath.normpath(posixpath.join(base, (items[el.get("idref")] or "").split("#", 1)[0]))
+                    order.append(href if href in names else unquote(href))
         except Exception:
             order = []
         if not order:
@@ -214,7 +219,7 @@ def read_text(path: str, ext: str) -> list[str] | None:
 READABLE = (".docx", ".md", ".txt", ".epub", ".pdf")
 # The version of the text extraction above. A document read by the same version, unchanged since, is not read again;
 # raising this number makes the next scan read every document again (0.3.x text counts as version 1).
-EXTRACT_VERSION = 3          # 3 (0.4.8): Word text boxes once each, as their own paragraphs
+EXTRACT_VERSION = 4          # 4 (0.4.21): EPUB chapters whose file name has a space or accent; non-breaking hyphens. 3 (0.4.8): Word text boxes once each, as their own paragraphs
 
 
 def long_path(p: str, force: bool = False, nt: bool = os.name == "nt") -> str:

@@ -47,10 +47,10 @@ class TheMilestone(Outputs):
         o = r["output"]
         with zipfile.ZipFile(o["path"]) as z:
             names = z.namelist()
-            self.assertEqual(names, ["01 C1 - Chapter 1 Beginnings.docx", "02 C2 - Chapter 2 Middles.docx", "manifest.json"])
+            self.assertEqual(names, ["01 - EXB C1v1 - Beginnings.docx", "02 - EXB C2v1 - Middles.docx"])
             acc = {a["unit"]: a["sha256"] for a in self.con.execute("SELECT * FROM accepted WHERE superseded_at IS NULL")}
             self.assertEqual(sha(z.read(names[0])), acc["C1"])                     # the accepted bytes, unchanged
-            self.assertEqual([p["sha256"] for p in json.loads(z.read("manifest.json"))["parts"]], [acc["C1"], acc["C2"]])
+            self.assertEqual([p["sha256"] for p in json.loads(z.comment)["parts"]], [acc["C1"], acc["C2"]])
         self.assertTrue(outputs.state(self.con, o)["current"])
 
         again = outputs.build(self.con, self.cfg, "EXB", "listening_zip")         # unchanged parts: no new output
@@ -165,7 +165,7 @@ class ReviewFindings(Outputs):
         r = outputs.build(self.con, self.cfg, "EXB", "listening_zip")
         self.assertEqual(r["state"], "built")
         with zipfile.ZipFile(r["output"]["path"]) as z:
-            names = [p["accepted_name"] for p in json.loads(z.read("manifest.json"))["parts"]]
+            names = [p["accepted_name"] for p in json.loads(z.comment)["parts"]]
         self.assertIn("EXB C2v1 - Middles renamed.docx", names)
         self.assertTrue(outputs.state(self.con, o)["current"])                   # its files are still the accepted bytes
 

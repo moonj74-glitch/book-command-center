@@ -17,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.4.20"
+VERSION = "0.4.21"
 PROTOCOL = "2025-06-18"
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
