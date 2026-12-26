@@ -306,13 +306,18 @@ def search(con, q: str, limit=60, book: str | None = None):
 
 
 # ---------------------------------------------------------------- expected parts (chapter list)
+def part_code(text) -> str:
+    """A typed part code as file names are read: 'c01' -> 'C1'."""
+    return re.sub(r"^(C|IL)0+(?=\d+$)", r"\1", (text or "").strip().upper())
+
+
 def parse_parts(spec: str) -> list[str]:
     """'FM, INT, C1-C15, IL1, CON' -> ['FM','INT','C1',...,'C15','IL1','CON']"""
     out = []
     for tok in re.split(r"[,\s]+", (spec or "").upper()):
         if not tok:
             continue
-        tok = re.sub(r"^(C|IL)0+(?=\d+$)", r"\1", tok)          # C01 is C1, as file names are read
+        tok = part_code(tok)
         m = re.fullmatch(r"C(\d+)-C?(\d+)", tok)
         if m:
             if int(m.group(2)) < int(m.group(1)):

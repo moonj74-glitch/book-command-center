@@ -2147,7 +2147,7 @@ class Handler(BaseHTTPRequestHandler):
                     if typed and not ver:
                         raise ValueError("The version must be a whole number, such as 2.")
                     ver = int(ver.group(1)) if ver else None
-                    unit = (f.get("unit") or "").strip().upper() or None
+                    unit = logic.part_code(f.get("unit")) or None
                     logic.set_override(_con, f["path"], f.get("book"), unit, ver, f.get("note"))
                     return self.redirect(_with(back, msg="Saved."))
                 if act == "checker_options":

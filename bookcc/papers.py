@@ -36,6 +36,7 @@ def index(con, cfg, who="Jason") -> dict:
                          'for example ["C:\\\\Users\\\\jason\\\\Dropbox\\\\Moon Book\\\\Papers"].')
     _ensure(con)
     seen, counts, missing = set(), {"added": 0, "changed": 0, "unchanged": 0, "gone": 0, "unreadable": 0, "not_here": 0, "not_opened": 0}, []
+    new_reader = pdf_ready() and meta_get(con, "papers_pdf_reader") != "1"      # PDFs without words get one more look
     for root in fl:
         if not os.path.isdir(long_path(root)):
             missing.append(root)
@@ -61,7 +62,7 @@ def index(con, cfg, who="Jason") -> dict:
                 seen.add(path)
                 old = con.execute("SELECT * FROM papers WHERE path=?", (path,)).fetchone()
                 if old and old["present"] and old["size"] == st.st_size and old["mtime"] == st.st_mtime \
-                        and old["sha256"] and not (ext == ".pdf" and old["words"] is None and pdf_ready()):
+                        and old["sha256"] and not (ext == ".pdf" and old["words"] is None and new_reader):
                     counts["unchanged"] += 1
                     continue
                 away = is_cloud_only(st)
@@ -101,6 +102,8 @@ def index(con, cfg, who="Jason") -> dict:
         if r["path"] not in seen and r["folder"] not in missing:      # a folder that can't be reached isn't "gone"
             con.execute("UPDATE papers SET present=0 WHERE path=?", (r["path"],))
             counts["gone"] += 1
+    if not pdf_ready() or not (missing or counts["not_opened"]):
+        meta_set(con, "papers_pdf_reader", "1" if pdf_ready() else "0")
     meta_set(con, "papers_indexed", now())
     log(con, who, "read the paper folders", "papers", after=", ".join(f"{v} {k}" for k, v in counts.items() if v) or "nothing found",
         note=("not reachable: " + "; ".join(missing)) if missing else None)

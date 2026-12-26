@@ -113,6 +113,8 @@ class Scanning(Library):
         self.zip(down, "EXB C4v2.zip", "EXB C4v2 - Title.docx")
         self.scan(cfg)
         self.assertEqual(self.row("EXB C4v2 - Title.docx")["present"], 1)
+        self.con.execute("UPDATE files SET root_kind='icloud' WHERE path LIKE '%::%'")     # as 0.4.22 recorded it
+        self.scan(cfg)
         (down / "EXB C4v2.zip").unlink()
         self.scan(cfg)
         self.assertEqual(self.row("EXB C4v2 - Title.docx")["present"], 0)
@@ -160,14 +162,49 @@ class Scanning(Library):
                 mock.patch.object(scan, "pdf_text", return_value=None):
             self.scan()
             papers.index(self.con, cfg)
-            with mock.patch.object(scan, "sha256", side_effect=AssertionError("read again for nothing")):
+            with mock.patch.object(scan, "sha256", wraps=scan.sha256) as hashed:
                 self.scan()
+            hashed.assert_not_called()
         with mock.patch.object(scan, "pdf_ready", return_value=True), mock.patch.object(papers, "pdf_ready", return_value=True), \
                 mock.patch.object(scan, "pdf_text", return_value=["stars and dust"]):
             self.scan()
             papers.index(self.con, cfg)
         self.assertEqual(self.text("EXB RES - Stars.pdf"), "stars and dust")
         self.assertEqual(self.con.execute("SELECT words FROM papers").fetchone()[0], 3)
+
+    def test_a_pdf_marked_read_by_an_older_version_is_read_after_the_update(self):
+        (self.book / "EXB RES - Stars.pdf").write_bytes(b"%PDF-1.4 made up")
+        with mock.patch.object(scan, "pdf_ready", return_value=False), mock.patch.object(scan, "pdf_text", return_value=None):
+            self.scan()
+        self.con.execute("UPDATE files SET text_ver=?", (scan.EXTRACT_VERSION,))      # as 0.4.22 left it
+        self.con.execute("DELETE FROM meta WHERE key='pdf_text_checked'")
+        db._migrate(self.con)
+        with mock.patch.object(scan, "pdf_ready", return_value=True), \
+                mock.patch.object(scan, "pdf_text", return_value=["stars and dust"]):
+            self.scan()
+        self.assertEqual(self.text("EXB RES - Stars.pdf"), "stars and dust")
+
+    def test_a_pdf_in_a_zip_is_read_once_the_reader_is_installed(self):
+        with zipfile.ZipFile(self.book / "pack.zip", "w") as z:
+            z.writestr("EXB RES - Stars.pdf", b"%PDF-1.4 made up")
+        with mock.patch.object(scan, "pdf_ready", return_value=False), mock.patch.object(scan, "text_from_bytes", return_value=None):
+            self.scan()
+            with mock.patch.object(scan.zipfile, "ZipFile", wraps=zipfile.ZipFile) as opened:
+                self.scan()
+            opened.assert_not_called()
+        with mock.patch.object(scan, "pdf_ready", return_value=True), \
+                mock.patch.object(scan, "text_from_bytes", return_value=["stars and dust"]):
+            self.scan()
+        self.assertEqual(self.text("EXB RES - Stars.pdf"), "stars and dust")
+
+    def test_a_paper_that_cannot_be_read_is_not_tried_at_every_reading(self):
+        shelf = Path(self.tmp.name) / "papers"
+        shelf.mkdir()
+        (shelf / "locked.pdf").write_bytes(b"%PDF-1.4 made up")
+        cfg = dict(self.cfg, papers_folders=[str(shelf)])
+        with mock.patch.object(papers, "pdf_ready", return_value=True), mock.patch.object(papers, "read_text", return_value=None):
+            papers.index(self.con, cfg)
+            self.assertEqual(papers.index(self.con, cfg)["unreadable"], 0)       # read once, and not again
 
     @unittest.skipUnless(os.name == "nt", "Windows path length")
     def test_a_paper_with_a_very_long_path_is_listed_by_its_ordinary_path(self):
@@ -196,6 +233,17 @@ class NamesAndLists(unittest.TestCase):
         for bad in ("INT, C15-C1, CON", "C1, C01"):
             with self.assertRaises(ValueError):
                 logic.parse_parts(bad)
+
+
+class TypedParts(Shelf):
+    def test_a_hold_typed_as_c01_holds_chapter_1(self):
+        access.set_hold(self.con, "EXB", " c01 ", "wait")
+        self.assertEqual(access.holds(self.con, "EXB")[0]["unit"], "C1")
+        with self.assertRaises(ValueError):
+            self.accept()
+
+    def test_a_part_code_is_read_as_file_names_are(self):
+        self.assertEqual([logic.part_code(t) for t in ("c04", " IL01", "M", "C10", "", None)], ["C4", "IL1", "M", "C10", "", ""])
 
 
 class Approvals(Shelf):

@@ -311,14 +311,14 @@ def holds(con, code):
 
 
 def set_hold(con, code, unit, text, who="Jason"):
-    from .logic import parse_parts
+    from .logic import parse_parts, part_code
     if not (text or "").strip():
         raise ValueError("Say what is on hold")
-    unit = (unit or "").strip().upper()
+    unit = part_code(unit)
     if unit and unit != "M" and len(parse_parts(unit)) != 1:
         raise ValueError("A hold is on one part (C14, INT, CON...), M for the full manuscript, or blank for the whole book")
-    con.execute("INSERT INTO holds(code,unit,text,set_by,set_at) VALUES(?,?,?,?,?)", (code, (unit or "").upper() or None, text, who, now()))
-    log(con, who, "set hold", f"{code} {unit or ''}".strip(), after=text)
+    con.execute("INSERT INTO holds(code,unit,text,set_by,set_at) VALUES(?,?,?,?,?)", (code, unit or None, text, who, now()))
+    log(con, who, "set hold", f"{code} {unit}".strip(), after=text)
     con.commit()
 
 

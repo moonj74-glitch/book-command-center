@@ -377,8 +377,9 @@ def scan(con, cfg, who="program", progress=None) -> dict:
             ext.lower() not in READABLE or (old["text_ver"] or 0) == EXTRACT_VERSION
             or (old["text_ver"] is None and (st.st_size > max_bytes or (ext.lower() == ".pdf" and not pdf_ready()))))
         if same and ext.lower() == ".zip" and con.execute(
-                "SELECT 1 FROM files WHERE substr(path, 1, ?)=? AND present=1 AND ext IN (%s) AND COALESCE(text_ver, 0)!=?"
-                % ",".join("?" * len(READABLE)), (len(full) + 2, full + "::", *READABLE, EXTRACT_VERSION)).fetchone():
+                "SELECT 1 FROM files WHERE substr(path, 1, ?)=? AND present=1 AND ext IN (%s) AND COALESCE(text_ver, 0)!=? "
+                "AND (ext!='.pdf' OR ?)" % ",".join("?" * len(READABLE)),
+                (len(full) + 2, full + "::", *READABLE, EXTRACT_VERSION, pdf_ready())).fetchone():
             same = False                                # documents inside were read by an older extractor (or a restore)
         text_ver = old["text_ver"] if same else None
         sha, fp, words, first, body = (old["sha256"], old["fp_method"], old["words"], old["first_line"], None) if same else (None, None, None, None, None)
@@ -543,7 +544,7 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                             copy_no=parsed.copy_no,
                             confidence="decided by Jason" if ov else parsed.confidence, reasons=json.dumps(parsed.reasons),
                             role=role, standard=1 if parsed.standard else 0, title=parsed.title, override=1 if ov else 0,
-                            text_ver=EXTRACT_VERSION)
+                            text_ver=EXTRACT_VERSION if mext.lower() != ".pdf" or pdf_ready() else None)
                 old = con.execute("SELECT id, sha256, present FROM files WHERE path=?", (vpath,)).fetchone()
                 if not old:
                     changes[vpath] = "new"
@@ -621,7 +622,9 @@ def scan(con, cfg, who="program", progress=None) -> dict:
     # Every book in scope counts, including one whose folders were all removed from the register.
     want = cfg.get("scan_books") or []
     scanned_books = {r[0] for r in con.execute("SELECT code FROM books")} if want == "all" else set(want)
-    prev = con.execute("SELECT id, path, root_kind, folder_book FROM files WHERE present=1").fetchall()
+    # A document in a zip belongs where its zip does: before 0.4.23 those from Downloads were recorded as iCloud's.
+    prev = con.execute("SELECT f.id, f.path, COALESCE(z.root_kind, f.root_kind) root_kind, f.folder_book FROM files f "
+                       "LEFT JOIN files z ON z.path=substr(f.path, 1, instr(f.path, '::') - 1) WHERE f.present=1").fetchall()
     # If iCloud Drive or Dropbox itself isn't there (not running, not signed in), its files are not "gone": they keep
     # their last known state rather than every book on that drive suddenly reading as missing.
     # Compared as stored paths are spelled (C:/x and C:\x, /x/./y and /x/y are one folder), never as typed in the settings.

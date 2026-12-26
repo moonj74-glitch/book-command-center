@@ -256,6 +256,10 @@ def _migrate(con) -> None:
     if "text_ver" not in fcols:           # 0.4: which text extractor read it (0.3.x text is extractor version 1)
         con.execute("ALTER TABLE files ADD COLUMN text_ver INTEGER")
         con.execute("UPDATE files SET text_ver=1")
+    if not con.execute("SELECT 1 FROM meta WHERE key='pdf_text_checked'").fetchone():
+        # 0.4.23: earlier versions marked a PDF as read even when nothing was there to read it with; look once more
+        con.execute("UPDATE files SET text_ver=NULL WHERE ext='.pdf' AND words IS NULL")
+        con.execute("INSERT INTO meta(key, value) VALUES('pdf_text_checked', '1')")
     for table, old, constraint in (
         ('reviews', 'review_key TEXT UNIQUE', 'UNIQUE(round_id, review_key)'),
         ('observations', 'obs_key TEXT UNIQUE', 'UNIQUE(issue_id, obs_key)'),
