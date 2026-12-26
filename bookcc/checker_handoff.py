@@ -19,6 +19,7 @@ VERIFIED_CHECKERS = {
     "11656c206a448320ded3eac286baae5e4ab85e6114adf4f2f5c4f56b0ae488ec": "1.8.0 (Dec 18)",
     "57139c67615aa131e5e501c8c3349fd7999e289562fd4eec8b269dd8a7e088c8": "1.9.0 (Dec 23, commit 5ea160f)",
     "0554f49ac50095ef23a7d448b4284c7714bfc682c362b5780eab7de6d2f04494": "1.9.1 (Dec 24, commit 6116673)",
+    "e100dcd1d097716e5aecbc9e3f6d70aa46f5a5a5fd8d60c7a8bbeb473a72d204": "1.9.2 (Dec 26, commit cece965)",
 }
 MARKER = "BCC_CHECKER_HANDOFF: "
 

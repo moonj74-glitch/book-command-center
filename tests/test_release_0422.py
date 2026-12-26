@@ -78,7 +78,8 @@ class Checker(unittest.TestCase):
 
     def test_the_builds_that_were_checked_are_known_by_name(self):
         self.assertEqual(sorted(checker_handoff.VERIFIED_CHECKERS.values()),
-                         ["1.8.0 (Dec 18)", "1.9.0 (Dec 23, commit 5ea160f)", "1.9.1 (Dec 24, commit 6116673)"])
+                         ["1.8.0 (Dec 18)", "1.9.0 (Dec 23, commit 5ea160f)", "1.9.1 (Dec 24, commit 6116673)",
+                          "1.9.2 (Dec 26, commit cece965)"])
 
     def test_windows_line_ends_are_the_same_build_and_any_other_change_is_not(self):
         sha = hashlib.sha256(b"x = 1\n").hexdigest()

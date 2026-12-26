@@ -52,6 +52,7 @@ The Book Command Center is a record of Jason Moon's books, the files that make t
 - **Names and chapter lists:** `Draft_2`, `Interlude_2` and "Chapter Twenty" with a title are understood, C01 is C1, and a range typed backwards is refused.
 - **Notes and sources:** B12 and MP3 aren't note numbers, the full manuscript isn't checked as one chapter, and a longer DOI or address is another source.
 - **Papers and Zotero:** papers with very long paths are listed, a Zotero library on a network drive opens, and group items open in their group.
+- **Publishing Checker 1.9.2** is accepted for books with saved Checker options.
 
 **New in 0.4.22 (December 25): the dashboard always says what happened**
 
