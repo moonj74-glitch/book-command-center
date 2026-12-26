@@ -222,7 +222,7 @@ def _barred(con, code, unit):
 
 def _whole(needle, low) -> bool:
     """The DOI or address is in the text and doesn't run on into a longer one (…/12 isn't …/123)."""
-    return bool(re.search(re.escape(needle) + r"(?!\w)", low))
+    return bool(re.search(re.escape(needle) + r"(?!\w|[./\-]\w)", low))
 
 
 def cited(con, code, unit, text) -> list:

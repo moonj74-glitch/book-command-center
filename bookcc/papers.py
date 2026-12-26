@@ -7,7 +7,7 @@ import os
 import sqlite3
 
 from .db import log, meta_get, meta_set, now
-from .scan import READABLE, is_cloud_only, long_path, read_text, sha256
+from .scan import READABLE, is_cloud_only, long_path, pdf_ready, read_text, sha256
 
 SKIP_DIRS = {".git", "__pycache__", "$RECYCLE.BIN", "System Volume Information"}
 
@@ -40,26 +40,33 @@ def index(con, cfg, who="Jason") -> dict:
         if not os.path.isdir(long_path(root)):
             missing.append(root)
             continue
-        for dirpath, dirs, names in os.walk(long_path(root)):
+        top = long_path(root, force=True)
+        for dirpath, dirs, names in os.walk(top):
+            sub = dirpath[len(top):].lstrip("\\/")
+            here = os.path.join(root, sub) if sub else root          # the record keeps the ordinary path
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
             for n in names:
                 ext = os.path.splitext(n)[1].lower()
                 if ext not in READABLE or n.startswith("~$"):
                     continue
-                path = os.path.join(dirpath, n)
+                path, io = os.path.join(here, n), os.path.join(dirpath, n)
                 try:
-                    st = os.stat(path)
+                    st = os.stat(io)
+                except FileNotFoundError:
+                    continue
                 except OSError:
+                    counts["not_opened"] += 1
+                    seen.add(path)
                     continue
                 seen.add(path)
                 old = con.execute("SELECT * FROM papers WHERE path=?", (path,)).fetchone()
                 if old and old["present"] and old["size"] == st.st_size and old["mtime"] == st.st_mtime \
-                        and old["sha256"]:
+                        and old["sha256"] and not (ext == ".pdf" and old["words"] is None and pdf_ready()):
                     counts["unchanged"] += 1
                     continue
                 away = is_cloud_only(st)
                 try:
-                    sha = None if away else sha256(path)
+                    sha = None if away else sha256(io)
                 except OSError:
                     sha = None
                     if old and old["sha256"]:                   # in use for now: keep the last reading
@@ -69,16 +76,17 @@ def index(con, cfg, who="Jason") -> dict:
                         continue
                 if sha is None:
                     counts["not_here" if away else "not_opened"] += 1
-                paras = read_text(path, ext) if sha else None
+                paras = read_text(io, ext) if sha else None
                 body = "\n".join(paras or [])
                 title = next((p.strip() for p in paras or [] if p.strip()), None)
-                row = (n, root, ext, st.st_size, st.st_mtime, sha, len(body.split()) if paras else None,
+                row = (n, root, ext, st.st_size, st.st_mtime, sha, len(body.split()) if paras is not None else None,
                        (title or "")[:200] or None, now())
                 if old:
                     con.execute("UPDATE papers SET name=?, folder=?, ext=?, size=?, mtime=?, sha256=?, words=?, title=?, "
                                 "seen=?, present=1 WHERE path=?", row + (path,))
                     if sha:
-                        counts["changed" if old["present"] and old["sha256"] else "added"] += 1
+                        counts["unchanged" if old["present"] and old["sha256"] == sha else
+                               "changed" if old["present"] and old["sha256"] else "added"] += 1
                 else:
                     con.execute("INSERT INTO papers(name, folder, ext, size, mtime, sha256, words, title, seen, path, present) "
                                 "VALUES(?,?,?,?,?,?,?,?,?,?,1)", row + (path,))

@@ -17,8 +17,8 @@ STYLES = {"chapter-notes": "Note numbers in the text and a Notes section at the 
           "none": "No citations (nothing to check)"}
 _HEAD = {"notes", "endnotes", "end notes", "chapter notes"}
 _MARK = re.compile(r"(?<=[^\W\d_]|[.,;:!?'\"”’)\]])(\d{1,3})(?=[\s.,;:!?)\]”’\"]|$)")
-# A number after these may be something else: 3.5, 1,200, 10:30, John 3:16, p.12, the summer of '69, "12 men".
-_UNSURE = re.compile(r"(?:\d[.,:]|\b(?:pp?|vv?|no|nos|ch|chs|vol|fig|cf|ca|c)\.|(?:^|[\s(\[])['\"\u2018\u2019\u201d])$", re.I)
+# A number after these may be something else: 3.5, 1,200, 10:30, John 3:16, p.12, the summer of '69, "12 men", B12, MP3.
+_UNSURE = re.compile(r"(?:\d[.,:]|\b(?:pp?|vv?|no|nos|ch|chs|vol|fig|cf|ca|c)\.|(?:^|[\s(\[])['\"\u2018\u2019\u201d]|(?-i:\b[A-Z]{1,3}))$", re.I)
 _NOTE = re.compile(r"\s*(\d{1,3})[.)]?(?:\s+(.*)|$)")
 
 
@@ -84,13 +84,14 @@ def check_text(paras) -> dict:
 
 
 def check_book(con, code) -> dict:
-    """{"style", "parts": [{unit, file, markers, notes, problems}]} for the book's accepted parts; style None = not set."""
+    """{"style", "parts": [{unit, file, markers, notes, problems}]} for the book's accepted parts; style None = not set.
+    The full manuscript isn't one of them: its note numbers start again in every chapter."""
     b = con.execute("SELECT citation_style FROM books WHERE code=?", (code,)).fetchone()
     style = b["citation_style"] if b else None
     out = {"style": style, "parts": []}
     if style != "chapter-notes":
         return out
-    for a in con.execute("SELECT * FROM accepted WHERE code=? AND superseded_at IS NULL ORDER BY unit", (code,)).fetchall():
+    for a in con.execute("SELECT * FROM accepted WHERE code=? AND superseded_at IS NULL AND unit<>'M' ORDER BY unit", (code,)).fetchall():
         text, why = reading.text_of(con, reading.resolve(con, f"A{a['id']}"))
         row = {"unit": a["unit"], "file": a["src_name"]}
         if text is None:

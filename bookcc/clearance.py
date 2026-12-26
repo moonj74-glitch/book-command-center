@@ -98,7 +98,7 @@ FINDING_FIELDS = ("finding", "unit", "locator", "passage", "category", "severity
 CORRECTABLE = {
     "finding": ("issues", "issue_id", {"finding", "unit", "locator", "passage", "severity"}),
     "observation": ("observations", "obs_key", {"observation", "review_key", "review_locator", "remedy", "reviewer"}),
-    "review": ("reviews", "review_key", {"reviewer", "file_name", "file_sha", "coverage"}),
+    "review": ("reviews", "review_key", {"reviewer", "file_name", "file_sha", "coverage", "parts_covered"}),
     "round": ("rounds", "round_key", {"manuscript_sha", "manuscript_name", "manuscript_version"}),
 }
 
@@ -227,6 +227,8 @@ def record_review(con, round_id, reviewer, file_name=None, file_sha=None, scope=
         for field, val in (("reviewer", reviewer), ("file_name", file_name), ("file_sha", file_sha), ("coverage", coverage)):
             if val is not None:
                 _conflict(con, code, "review", key, field, old[field], val, old['id'])
+        if parts_covered is not None and set(parts_covered) != set(json.loads(old["parts_covered"] or "[]")):
+            _conflict(con, code, "review", key, "parts_covered", old["parts_covered"], json.dumps(parts_covered), old["id"])
         if commit:
             con.commit()
         return key
@@ -312,7 +314,7 @@ def add_issue(con, code, data: dict, round_id=None, who="Jason") -> tuple[str, s
         for field in FINDING_FIELDS:
             if data.get(field) is not None:
                 n += _conflict(con, code, "finding", old["issue_id"], field, orig.get(field), data.get(field))
-        added, _ = _add_observations(con, code, old["issue_id"], obs, old["round_id"] or round_id)
+        added, _ = _add_observations(con, code, old["issue_id"], obs, round_id or old["round_id"])
         if n:
             return old["issue_id"], "conflict+observations" if added else "conflict"
         return old["issue_id"], "already+observations" if added else "already"
@@ -581,7 +583,7 @@ def _import(con, code, payload, round_id, who):
 def _unlinked(con, code):
     return con.execute("SELECT COUNT(*) FROM observations o JOIN issues i ON i.issue_id=o.issue_id "
                        "WHERE i.code=? AND (o.review_key IS NULL OR o.review_key='' OR NOT EXISTS "
-                       "(SELECT 1 FROM reviews r WHERE r.review_key=o.review_key AND r.round_id=i.round_id))", (code,)).fetchone()[0]
+                       "(SELECT 1 FROM reviews r WHERE r.review_key=o.review_key AND r.round_id IN (SELECT id FROM rounds WHERE code=i.code)))", (code,)).fetchone()[0]
 
 
 def summary(con, code) -> dict:

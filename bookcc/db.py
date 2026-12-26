@@ -196,6 +196,7 @@ def connect(cfg: dict) -> sqlite3.Connection:
                            "Check that the data folder is available and writable; no new empty library was substituted.") from ex
     con.bcc_config = cfg
     con.row_factory = sqlite3.Row
+    con.create_function("pylower", 1, lambda s: (s or "").lower())      # SQLite's own lower() knows only A to Z
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
     _migrate(con)

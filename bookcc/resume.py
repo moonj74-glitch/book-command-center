@@ -152,7 +152,7 @@ def resume(con, code, task="review", ai=None, assignment=None, cfg=None) -> dict
                       (code, code)).fetchone()[0]}
     done, waiting, failed = [], [], []
     for r in con.execute("SELECT * FROM receipts WHERE code=? ORDER BY id", (code,)).fetchall():
-        ar = con.execute("SELECT task, scope, ai FROM assignments WHERE id=?", (r["assignment_id"],)).fetchone()
+        ar = con.execute("SELECT task, scope, ai, state FROM assignments WHERE id=?", (r["assignment_id"],)).fetchone()
         item = {"receipt": r["id"], "assignment": r["assignment_id"], "ai": ar["ai"], "task": ar["task"],
                 "scope": json.loads(ar["scope"]) if ar["scope"] else "whole book", "state": r["state"], "jason": r["jason_state"]}
         if r["state"] == "validated":
@@ -161,7 +161,8 @@ def resume(con, code, task="review", ai=None, assignment=None, cfg=None) -> dict
             if st["other_parts_changed"]:
                 item["other_parts_changed"] = st["other_parts_changed"][:8]
             (done if r["jason_state"] == "accepted" else waiting if r["jason_state"] == "pending" else []).append(item)
-        elif r["state"] == "failed":
+        elif r["state"] == "failed" and ar["state"] == "open" and not con.execute(
+                "SELECT 1 FROM receipts WHERE assignment_id=? AND id>?", (r["assignment_id"], r["id"])).fetchone():
             failed.append(item)
     tm_state = "blocked" if any(e.get("required") and not e.get("ref") for e in inputs) or \
         any(e.get("required") and e.get("access") not in ("readable", "online-only") for e in inputs) else "ready"

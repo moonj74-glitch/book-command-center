@@ -5,7 +5,7 @@
 (function () {
   function go() {
     var key = location.hash.slice(1);
-    if (!key) return;
+    if (!/^[A-Za-z0-9_-]{40,}$/.test(key)) return;      // a section name, not a key
     history.replaceState(null, '', location.pathname + location.search);
     var f = document.getElementById('login');
     if (f) { f.elements.key.value = key; f.submit(); }

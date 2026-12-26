@@ -347,10 +347,10 @@ def state(con, row) -> dict:
 def mark_outdated(con, code, unit=None, new_sha=None, reason="", chapter_list=None):
     """Called where acceptance or the chapter list changes. An approval lapses with it (kept in the history)."""
     if chapter_list is not None:
-        rows = [r for r in con.execute("SELECT * FROM outputs WHERE code=? AND stale_at IS NULL", (code,))
+        rows = [r for r in con.execute("SELECT * FROM outputs WHERE code=? AND (stale_at IS NULL OR approved_at IS NOT NULL)", (code,))
                 if json.loads(r["chapter_list"] or "[]") != chapter_list]
     else:
-        rows = con.execute("SELECT * FROM outputs WHERE code=? AND stale_at IS NULL AND id IN "
+        rows = con.execute("SELECT * FROM outputs WHERE code=? AND (stale_at IS NULL OR approved_at IS NOT NULL) AND id IN "
                            "(SELECT output_id FROM output_parts WHERE unit=? AND (? IS NULL OR accepted_sha256<>?))",
                            (code, unit, new_sha, new_sha)).fetchall()
     for r in rows:

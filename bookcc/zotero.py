@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from pathlib import Path
+from urllib.parse import quote
 
 SKIP_TYPES = ("attachment", "note", "annotation")
 SHOWN = ("title", "date", "DOI", "url", "publicationTitle", "bookTitle", "publisher")
@@ -26,7 +27,11 @@ def _open(cfg):
                          'Folders → Data Directory Location) in config.json as "zotero_dir".')
     if not os.path.isfile(p):
         raise ValueError(f"Zotero's library isn't at {p}. Check \"zotero_dir\" in config.json.")
-    con = sqlite3.connect(p.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+    full = p.resolve().as_posix()                # as_uri() puts a network drive's name where SQLite allows none
+    try:
+        con = sqlite3.connect("file://" + ("" if full.startswith("/") else "/") + quote(full) + "?mode=ro&immutable=1", uri=True)
+    except sqlite3.Error as ex:
+        raise ValueError(f"Zotero's library couldn't be read ({ex}). Nothing was changed.")
     con.row_factory = sqlite3.Row
     return con
 
@@ -49,7 +54,7 @@ def search(cfg, q, limit=40) -> list:
                          "WHERE v.value LIKE ?) OR i.itemID IN (SELECT ic.itemID FROM itemCreators ic JOIN creators c "
                          "ON c.creatorID=ic.creatorID WHERE c.lastName LIKE ? OR c.firstName LIKE ?))")
             args += [like, like, like]
-        rows = con.execute("SELECT i.itemID, i.key, t.typeName FROM items i JOIN itemTypes t ON t.itemTypeID=i.itemTypeID "
+        rows = con.execute("SELECT i.*, t.typeName FROM items i JOIN itemTypes t ON t.itemTypeID=i.itemTypeID "
                            f"WHERE {' AND '.join(where)} ORDER BY i.dateModified DESC LIMIT ?", args + [limit]).fetchall()
         return [_item(con, r, tables) for r in rows]
     except sqlite3.DatabaseError as ex:
@@ -68,7 +73,9 @@ def _item(con, r, tables) -> dict:
     colls = [c[0] for c in con.execute("SELECT c.collectionName FROM collectionItems ci JOIN collections c "
                                        "ON c.collectionID=ci.collectionID WHERE ci.itemID=?", (r["itemID"],))] \
         if "collectionItems" in tables else []
+    group = con.execute("SELECT groupID FROM groups WHERE libraryID=?", (r["libraryID"],)).fetchone() \
+        if "groups" in tables and "libraryID" in r.keys() else None
     return {"key": r["key"], "type": r["typeName"], "title": fields.get("title") or "(no title)", "authors": authors,
             "year": (fields.get("date") or "")[:4] or None, "doi": fields.get("DOI"), "url": fields.get("url"),
             "in": fields.get("publicationTitle") or fields.get("bookTitle") or fields.get("publisher"),
-            "collections": colls, "zotero_link": f"zotero://select/library/items/{r['key']}"}
+            "collections": colls, "zotero_link": f"zotero://select/{f'groups/{group[0]}' if group else 'library'}/items/{r['key']}"}

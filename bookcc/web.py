@@ -12,6 +12,7 @@ import threading
 import traceback
 import urllib.parse
 import webbrowser
+from contextlib import contextmanager
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -75,6 +76,23 @@ def _take_login_key(key) -> bool:
     return True
 SRC_OPTS = "".join(f"<option>{html.escape(x)}</option>" for x in logic.DECISION_SOURCES)
 LOCK = threading.Lock()
+
+
+# Enter in a text box presses a form's first button. Where the buttons decide something, that one does nothing.
+NO_ENTER = "<button type='submit' disabled hidden aria-hidden='true' tabindex='-1'></button>"
+
+
+@contextmanager
+def _action():
+    """One action at a time. If it fails part-way, what it had half done is undone before anyone else gets the lock:
+    all requests share one connection, so the next one's save would otherwise record it."""
+    with LOCK:
+        try:
+            yield
+        except BaseException:
+            _con.rollback()
+            raise
+
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 STATIC_TYPES = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml"}
@@ -252,8 +270,9 @@ def _library(allflags):
     nexts = {r["code"]: r for r in _con.execute("SELECT * FROM next_actions WHERE cleared_at IS NULL")}
     held = {r[0] for r in _con.execute("SELECT code FROM holds WHERE cleared_at IS NULL")}
     pilots = [b for b in books if b["pilot"]]
-    order = [("Pilot books", pilots)] + [(st, [b for b in groups.get(st, []) if not b["pilot"]]) for st in STAGES]
-    present = [st for st in STAGES if groups.get(st)]
+    stages = list(STAGES) + [st for st in groups if st not in STAGES]      # a stage nobody knows still shows its books
+    order = [("Pilot books", pilots)] + [(st, [b for b in groups.get(st, []) if not b["pilot"]]) for st in stages]
+    present = [st for st in stages if groups.get(st)]
     out = ["<section id='library'><h2>Books <span class='muted small' id='libcount'></span></h2>"
            "<div class='filterbar'><input type='search' id='libfilter' placeholder='Filter by code or title' aria-label='Filter books'>"
            "<button type='button' class='pill' data-stage='all' aria-pressed='true'>All</button>"
@@ -1185,7 +1204,7 @@ def receipt_page(rid, q, msg=None, err=None):
         out.append(f"<div class='card decide'><h3>Your decision</h3><p class='small'>Accepting records that you accept this result. BCC checks it "
                    "again first and refuses if an input changed or the assignment was withdrawn. It changes nothing else: no manuscript "
                    "is accepted and no stage moves.</p>"
-                   + _post("receipt_decide", "<button type='submit' disabled hidden aria-hidden='true' tabindex='-1'></button>"
+                   + _post("receipt_decide", NO_ENTER +
                            "<div class='formrow'><input name='note' size='40' placeholder='Note (optional)'> "
                            "<button class='good' name='choice' value='accept' data-busy='Accepting…'>Accept this result</button> "
                            "<button class='light danger' name='choice' value='decline' data-confirm='Decline this result? It will not be offered for reuse.'>"
@@ -1359,7 +1378,7 @@ def folders_page(msg=None, err=None):
     out.append(f"<h2>Suggestions waiting for you ({len(props)})</h2>")
     for p in props:
         b = _con.execute("SELECT title FROM books WHERE code=?", (p["code"],)).fetchone()
-        out.append("<div class='card'>" + _post("proposal", f"<b>{e(p['code'])}</b> {e(b['title'])} ← {e(p['root_kind'])}: <b>{e(p['rel'])}</b> "
+        out.append("<div class='card'>" + _post("proposal", NO_ENTER + f"<b>{e(p['code'])}</b> {e(b['title'])} ← {e(p['root_kind'])}: <b>{e(p['rel'])}</b> "
                    f"<span class='muted'>({e(p['strength'])}: {e(p['reason'])})</span><br><input name='note' size='30' placeholder='Note'> "
                    "<button name='choice' value='add'>Add to this book</button> <button class='light' name='choice' value='reject'>Not this book</button>",
                    proposal=p["id"]) + "</div>")
@@ -1570,7 +1589,7 @@ def issues_page(code, q, msg=None, err=None):
                        f"<div>Recorded: <span class='snip'>{e(c['existing'] or '(empty)')}</span></div>"
                        f"<div>New file says: <span class='snip'>{e(c['incoming'] or '(empty)')}</span></div>"
                        f"<form method='post' action='/act'><input type='hidden' name='token' value='{TOKEN}'>"
-                       f"<input type='hidden' name='action' value='conflict'><input type='hidden' name='conflict' value='{c['id']}'>"
+                       f"<input type='hidden' name='action' value='conflict'><input type='hidden' name='conflict' value='{c['id']}'>{NO_ENTER}"
                        f"Reason <input name='reason' size='50' required> "
                        f"<button name='choice' value='keep' class='light'>Keep recorded</button> "
                        f"<button name='choice' value='correct'>Use the new value</button></form></div>")
@@ -1838,7 +1857,7 @@ def log_page(q=None):
                 " OR target IN (SELECT name FROM files WHERE book=? OR folder_book=?))")
         args += [book, len(book) + 1, book + " ", book + "-", book, book, book, book]
     for w in words.split():
-        sql += " AND instr(lower(COALESCE(action,'') || ' ' || COALESCE(target,'') || ' ' || COALESCE(who,'') || ' ' || " \
+        sql += " AND instr(pylower(COALESCE(action,'') || ' ' || COALESCE(target,'') || ' ' || COALESCE(who,'') || ' ' || " \
                "COALESCE(before,'') || ' ' || COALESCE(after,'') || ' ' || COALESCE(note,'')), ?) > 0"
         args.append(w.lower())
     rows = _con.execute(sql + " ORDER BY id DESC LIMIT 300", args).fetchall()
@@ -2088,7 +2107,7 @@ class Handler(BaseHTTPRequestHandler):
         back = (back.path or "/") + ("?" + urllib.parse.urlencode(keep) if keep else "")
         act = f.get("action")
         try:
-            with LOCK:
+            with _action():
                 if act == "scan":
                     access.folder_check(_con, _cfg, who="Jason (dashboard)")
                     logic.backup(_con, _cfg, "before-scan")
@@ -2123,7 +2142,11 @@ class Handler(BaseHTTPRequestHandler):
                     logic.set_stage(_con, f["code"], f["stage"], f.get("note"))
                     return self.redirect(_with(back, msg=f"Stage confirmed: {f['stage']}"))
                 if act == "identify":
-                    ver = int(f["version"]) if f.get("version", "").strip().isdigit() else None
+                    typed = f.get("version", "").strip()
+                    ver = re.fullmatch(r"[vV]?(\d+)", typed)
+                    if typed and not ver:
+                        raise ValueError("The version must be a whole number, such as 2.")
+                    ver = int(ver.group(1)) if ver else None
                     unit = (f.get("unit") or "").strip().upper() or None
                     logic.set_override(_con, f["path"], f.get("book"), unit, ver, f.get("note"))
                     return self.redirect(_with(back, msg="Saved."))
@@ -2333,7 +2356,9 @@ class Handler(BaseHTTPRequestHandler):
                                                if r["not_recorded"] else None))
                 if act == "handoff_clear":
                     r = handoff.clear_outdated_files(_con, _cfg)
-                    return self.redirect(_with(back, msg=f"Cleared {r['packets']} out-of-date packet(s), {r['freed_mb']} MB. Their records are kept."))
+                    return self.redirect(_with(back, msg=f"Cleared {r['packets']} out-of-date packet(s), {r['freed_mb']} MB. Their records are kept.",
+                                               err=f"{r['in_use']} packet(s) have a file open in another program. Close it and clear again."
+                                               if r["in_use"] else None))
                 if act == "rtest_make":
                     r = handoff.create_retrieval_test(_con, _cfg, (f.get("ais") or "").split(","))
                     return self.redirect(_with(back, msg=f"Test file written: {r['token_file']}"))
@@ -2345,10 +2370,6 @@ class Handler(BaseHTTPRequestHandler):
                     logic.cleanup_decide(_con, int(f["item"]), f["status"], f.get("note"))
                     return self.redirect(_with(back, msg="Recorded."))
         except Exception as ex:
-            # An action that fails part-way leaves nothing behind: otherwise the next action's save would quietly
-            # record the half-done change (for example the first findings of an import that was refused).
-            with LOCK:
-                _con.rollback()
             return self.redirect(_with(back, err=str(ex)))
         self.send("Unknown action", 400, "text/plain")
 

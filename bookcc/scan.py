@@ -8,6 +8,7 @@ by name without being downloaded.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import posixpath
 from html.parser import HTMLParser
@@ -224,6 +225,10 @@ READABLE = (".docx", ".md", ".txt", ".epub", ".pdf")
 EXTRACT_VERSION = 4          # 4 (0.4.21): EPUB chapters whose file name has a space or accent; non-breaking hyphens. 3 (0.4.8): Word text boxes once each, as their own paragraphs
 
 
+def pdf_ready() -> bool:
+    return importlib.util.find_spec("pypdf") is not None
+
+
 def long_path(p: str, force: bool = False, nt: bool = os.name == "nt") -> str:
     """The form of a path to open it by. Windows refuses paths of 260 characters or more unless they are
     written in extended-length form (\\\\?\\C:\\...); Held in Motion's audio folder already has a 270-character
@@ -367,8 +372,10 @@ def scan(con, cfg, who="program", progress=None) -> dict:
         cloud = is_cloud_only(st)
         unchanged = bool(old) and old["size"] == st.st_size and abs((old["mtime"] or 0) - st.st_mtime) < 1 and bool(old["sha256"])
         # a document too large to read for text (none on record) is the same file while its size and date are
-        same = unchanged and not reindex and (ext.lower() not in READABLE or (old["text_ver"] or 0) == EXTRACT_VERSION
-                                              or (st.st_size > max_bytes and old["text_ver"] is None))
+        # (and a PDF, while the package that reads PDFs isn't installed); one that was refused once is read again
+        same = unchanged and not reindex and old["fp_method"] not in ("access denied", "unreadable") and (
+            ext.lower() not in READABLE or (old["text_ver"] or 0) == EXTRACT_VERSION
+            or (old["text_ver"] is None and (st.st_size > max_bytes or (ext.lower() == ".pdf" and not pdf_ready()))))
         if same and ext.lower() == ".zip" and con.execute(
                 "SELECT 1 FROM files WHERE substr(path, 1, ?)=? AND present=1 AND ext IN (%s) AND COALESCE(text_ver, 0)!=?"
                 % ",".join("?" * len(READABLE)), (len(full) + 2, full + "::", *READABLE, EXTRACT_VERSION)).fetchone():
@@ -403,7 +410,7 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                     stats["read_errors"] += 1
                     fp = "unreadable"
                 if fp == "sha256" and ext.lower() in READABLE and st.st_size <= max_bytes:
-                    text_ver = EXTRACT_VERSION
+                    text_ver = EXTRACT_VERSION if ext.lower() != ".pdf" or pdf_ready() else None
                     paras = read_text(io, ext.lower())
                     if paras is not None:
                         body = "\n".join(paras)
@@ -484,6 +491,8 @@ def scan(con, cfg, who="program", progress=None) -> dict:
             con.execute("UPDATE files SET fp_method='unreadable', last_seen_scan=? WHERE substr(path, 1, ?)=? AND present=1",
                         (scan_id, len(full) + 2, full + "::"))
             con.execute("DELETE FROM file_text WHERE substr(path, 1, ?)=?", (len(full) + 2, full + "::"))
+            if isinstance(ex, OSError):          # only in use for now: no fingerprint, so the next scan opens it again
+                con.execute("UPDATE files SET sha256=NULL WHERE path=?", (full,))
             return
         with z:
             # the archive's own limits (entries, total size, compression) admit it; a member too large to read for text
@@ -518,15 +527,22 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                 role = role_for(parsed, os.path.basename(base) + os.sep + os.path.dirname(rel) + os.sep
                                 + os.path.basename(full) + os.sep + posixpath.dirname(info.filename), ext_kind(mext))
                 body = "\n".join(paras) if paras else None
+                ov = overrides.get(vpath)
+                book, unit, version, doc_type = parsed.book, parsed.unit, parsed.version, parsed.doc_type
+                if ov:
+                    book, unit, doc_type = ov["book"] or book, ov["unit"] or unit, ov["doc_type"] or doc_type
+                    version = ov["version"] if ov["version"] is not None else version
+                    role = ov["role"] or ("manuscript" if unit == "M" else "chapter" if unit else role)
                 vals = dict(path=vpath, root_kind=root_kind_of.get(full, "icloud"), folder_book=folder_book, rel=vrel,
                             name=mname, ext=mext.lower(), kind=ext_kind(mext), size=info.file_size, mtime=st.st_mtime,
                             sha256=hashlib.sha256(data).hexdigest(), fp_method="sha256 (inside zip)", present=1,
                             last_seen_scan=scan_id, words=len(body.split()) if body else None,
-                            first_line=paras[0][:300] if paras else None, book=parsed.book, unit=parsed.unit,
-                            version=parsed.version, version_label=parsed.version_label, doc_type=parsed.doc_type,
+                            first_line=paras[0][:300] if paras else None, book=book, unit=unit,
+                            version=version, version_label=parsed.version_label, doc_type=doc_type,
                             reviewer=parsed.reviewer, type_no=parsed.type_no, tags=json.dumps(parsed.tags),
-                            copy_no=parsed.copy_no, confidence=parsed.confidence, reasons=json.dumps(parsed.reasons),
-                            role=role, standard=1 if parsed.standard else 0, title=parsed.title, override=0,
+                            copy_no=parsed.copy_no,
+                            confidence="decided by Jason" if ov else parsed.confidence, reasons=json.dumps(parsed.reasons),
+                            role=role, standard=1 if parsed.standard else 0, title=parsed.title, override=1 if ov else 0,
                             text_ver=EXTRACT_VERSION)
                 old = con.execute("SELECT id, sha256, present FROM files WHERE path=?", (vpath,)).fetchone()
                 if not old:
@@ -598,6 +614,7 @@ def scan(con, cfg, who="program", progress=None) -> dict:
             for fn in os.listdir(dl):
                 full = os.path.join(dl, fn)
                 if os.path.isfile(full):
+                    root_kind_of[full] = "downloads"
                     handle_safely("downloads", dl, full, None, fn)
 
     # Files not seen this time are gone: deleted, moved, or in a folder that is no longer registered.

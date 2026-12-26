@@ -273,8 +273,9 @@ def decide_proposal(con, pid, accept: bool, note=None, who="Jason", cfg=None):
         raise ValueError("No open proposal with that number")
     if accept:
         add_folder(con, p["code"], p["root_kind"], p["rel"], note or "confirmed from the folder check", who=who, cfg=cfg)
-        con.execute("UPDATE folders SET state='found', checked_at=? WHERE code=? AND root_kind=? AND rel=?",
-                    (now(), p["code"], p["root_kind"], p["rel"]))
+        if cfg is None:                          # with the settings, add_folder has just looked on the disk
+            con.execute("UPDATE folders SET state='found', checked_at=? WHERE code=? AND root_kind=? AND rel=?",
+                        (now(), p["code"], p["root_kind"], p["rel"]))
     con.execute("UPDATE folder_proposals SET status=?, decided_at=?, note=? WHERE id=?",
                 ("added" if accept else "not this book", now(), note, pid))
     log(con, who, "folder proposal " + ("added" if accept else "rejected"), p["code"], after=f"{p['root_kind']}: {p['rel']}", note=note)

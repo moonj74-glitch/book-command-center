@@ -141,7 +141,8 @@ class NameReader:
         stem, ext = split_ext(filename)
         p = Parsed(filename=filename, ext=ext.lower(), kind=ext_kind(ext))
         m = COPY_SUFFIX.search(stem)
-        if m and not re.search(r"(?:Ch|Chapter|C)[ _-]?\d{1,2}$", stem[: m.start() + 3], re.I):
+        if m and not re.search(r"(?:Ch|Chapter|C)[ _-]?\d{1,2}$", stem[: m.start() + 3], re.I) \
+                and not (m.group(2) and re.search(r"(?:^|[\s_\-])(?:Interlude|Draft)$", stem[: m.start()], re.I)):
             p.copy_no = int(m.group(1) or m.group(2))
             stem = stem[: m.start()]
             p.reasons.append(f"copy suffix ({p.copy_no})")
@@ -225,9 +226,10 @@ class NameReader:
             if mm and int(mm.group(1)) > 0:
                 unit = f"C{int(mm.group(1))}"
         if not unit:
-            mm = re.search(r"(?:^|[\s_\-])Chapter[\s_\-]+(twenty[\s\-]\w+|[a-z]+)(?=$|[\s_\-])", raw, re.I)
-            if mm and mm.group(1).lower().replace("-", " ") in NUMBER_WORDS:
-                unit = f"C{NUMBER_WORDS[mm.group(1).lower().replace('-', ' ')]}"
+            mm = re.search(r"(?:^|[\s_\-])Chapter[\s_\-]+(twenty[\s_\-](?:one|two|three|four|five|six|seven|eight|nine)|[a-z]+)(?=$|[\s_\-])", raw, re.I)
+            word = re.sub(r"[_\-]", " ", mm.group(1).lower()) if mm else ""
+            if word in NUMBER_WORDS:
+                unit = f"C{NUMBER_WORDS[word]}"
         if not unit:
             mm = re.search(r"(?:^|[\s_\-])Interlude[\s_\-]?([IVXivx]{1,4}|\d{1,2})(?=$|[\s_\-])", raw)
             if mm:

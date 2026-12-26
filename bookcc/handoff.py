@@ -411,8 +411,13 @@ def check(con, h) -> dict:
             now_sig = access.task_signature(access.task_materials(con, h["code"], h["task"]))
         except ValueError:
             return {"current": True, "why": None}
-        old = {tuple(x[:3]): x[3] for x in m["signature"]}
-        new = {tuple(x[:3]): x[3] for x in now_sig}
+        old, new = {}, {}
+        for rows, by_name in ((m["signature"], old), (now_sig, new)):
+            for x in rows:                       # two files can have one name: every fingerprint counts
+                by_name.setdefault(tuple(x[:3]), []).append(x[3])
+        for by_name in (old, new):
+            for prints in by_name.values():
+                prints.sort()
         changed = [k[2] for k in old if k in new and old[k] != new[k]]
         added = [k[2] for k in new if k not in old]
         gone = [k[2] for k in old if k not in new]
@@ -497,16 +502,23 @@ def clear_outdated_files(con, cfg, who="Jason") -> dict:
     of date. Each packet keeps its READ ME, packet.json (every fingerprint) and book record, so work done from it
     can still be traced. Only the program's own copies inside the handoff folder are touched."""
     root = handoff_root(cfg).resolve()
-    n, freed = 0, 0
+    n, freed, stuck = 0, 0, 0
     for h in con.execute("SELECT * FROM handoffs WHERE state='outdated' AND files_cleared IS NULL").fetchall():
         folder = Path(h["path"]).resolve()
         if root not in folder.parents:
             continue
+        left = False
         for sub in ("originals", "text"):
             d = folder / sub
             if d.is_dir():
-                freed += sum(p.stat().st_size for p in d.rglob("*") if p.is_file())
+                size = lambda: sum(p.stat().st_size for p in d.rglob("*") if p.is_file())
+                freed += size()
                 shutil.rmtree(d, ignore_errors=True)
+                if d.exists():                   # a file open in Word, for example: tried again next time
+                    left, freed = True, freed - size()
+        if left:
+            stuck += 1
+            continue
         try:
             (folder / "FILES REMOVED.txt").write_text(
                 f"The copied files of {h['packet_id']} were removed on {now()} to save space, because the packet is out of "
@@ -518,7 +530,7 @@ def clear_outdated_files(con, cfg, who="Jason") -> dict:
     log(con, who, "cleared out-of-date packet files", str(root), after=f"{n} packet(s), {freed // (1024 * 1024)} MB",
         note="packet records and fingerprints kept")
     con.commit()
-    return {"packets": n, "freed_mb": round(freed / (1024 * 1024), 1)}
+    return {"packets": n, "freed_mb": round(freed / (1024 * 1024), 1), "in_use": stuck}
 
 
 # ---------------------------------------------------------------- retrieval tests

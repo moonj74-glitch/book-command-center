@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import filecmp
 import hashlib
 import zipfile
 import json
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from . import checker_handoff, clearance, handoff, outputs, repair
 from .db import STAGES, has_fts, log, meta_get, meta_set, now
@@ -311,8 +312,11 @@ def parse_parts(spec: str) -> list[str]:
     for tok in re.split(r"[,\s]+", (spec or "").upper()):
         if not tok:
             continue
+        tok = re.sub(r"^(C|IL)0+(?=\d+$)", r"\1", tok)          # C01 is C1, as file names are read
         m = re.fullmatch(r"C(\d+)-C?(\d+)", tok)
         if m:
+            if int(m.group(2)) < int(m.group(1)):
+                raise ValueError(f"'{tok}' runs backwards: put the lower chapter first")
             out += [f"C{i}" for i in range(int(m.group(1)), int(m.group(2)) + 1)]
         elif re.fullmatch(r"C\d+|IL\d+|FM|PRO|INT|CON|EPI|AFT|BM|NOTES|BIB|IDX", tok):
             out.append(tok)
@@ -700,15 +704,19 @@ def _book_page(con, b, units, fl, path: Path, head: str):
 def backup(con, cfg, reason="manual") -> str:
     d = Path(cfg["_data"]) / "backups"
     d.mkdir(parents=True, exist_ok=True)
-    # Vault files never change once written, so the mirror only copies new ones.
+    # Vault files never change once written, so the mirror only copies new ones, and one an interrupted backup cut short.
     vault, mirror = Path(cfg["_data"]) / "vault", d / "vault-mirror"
     if vault.exists():
+        accepted = {r[0] for r in con.execute("SELECT sha256 FROM accepted")}
         for src in vault.rglob("*"):
             if src.is_file():
                 dst = mirror / src.relative_to(vault)
-                if not dst.exists():
+                # a vault file that is itself damaged never replaces a good mirror copy
+                if not dst.exists() or (not filecmp.cmp(src, dst) and sha256(str(src)) in accepted):
                     dst.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, dst)
+                    part = dst.with_name(".part")
+                    shutil.copy2(src, part)
+                    os.replace(part, dst)
     dest = d / f"bookcc {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')} {reason}.db"
     con.commit()
     b = sqlite3.connect(str(dest))
@@ -856,6 +864,25 @@ def _validate_backup_db(con, cfg=None):
             contained(vault, row[0])
 
 
+def _relocate_vault(con, cfg):
+    """A backup from another data folder (the program was moved, or this is a new PC): point each accepted file at its own
+    copy in this vault or its mirror. Only a file with the recorded fingerprint counts; anything else is left to be refused."""
+    from .security import contained
+    vault = Path(cfg["_data"]) / "vault"
+    for path, digest in con.execute("SELECT vault_path, sha256 FROM accepted").fetchall():
+        try:
+            contained(vault, path)
+            continue
+        except (ValueError, OSError):
+            tail = PureWindowsPath(path).parts[-3:]             # CODE, UNIT, file name
+        if len(tail) < 3 or ".." in tail or PureWindowsPath(*tail).anchor:
+            continue
+        copies = (vault.joinpath(*tail), Path(cfg["_data"]) / "backups" / "vault-mirror" / Path(*tail))
+        if any(p.is_file() and sha256(str(p)) == digest for p in copies):
+            con.execute("UPDATE accepted SET vault_path=? WHERE vault_path=?", (str(copies[0]), path))
+    con.commit()
+
+
 def restore(cfg, backup_file: str) -> str:
     data = Path(cfg["_data"])
     src = Path(backup_file)
@@ -868,13 +895,14 @@ def restore(cfg, backup_file: str) -> str:
     stage = None
     try:
         with closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True)) as incoming:
-            _validate_backup_db(incoming, cfg)
+            _validate_backup_db(incoming)
             data.mkdir(parents=True, exist_ok=True)
             fd, name = tempfile.mkstemp(prefix='.restore-', suffix='.db', dir=data)
             os.close(fd)
             stage = Path(name)
             with closing(sqlite3.connect(stage)) as staged:
                 incoming.backup(staged)
+                _relocate_vault(staged, cfg)
                 _validate_backup_db(staged, cfg)
         rev = _revision_of(live) if live.is_file() else 0
         keep_revision_rising(stage, rev, f"restored the record from the backup {src.name}")
