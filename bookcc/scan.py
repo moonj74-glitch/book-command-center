@@ -381,6 +381,8 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                 "AND (ext!='.pdf' OR ?)" % ",".join("?" * len(READABLE)),
                 (len(full) + 2, full + "::", *READABLE, EXTRACT_VERSION, pdf_ready())).fetchone():
             same = False                                # documents inside were read by an older extractor (or a restore)
+        if same and ext.lower() == ".zip" and not old["present"]:
+            same = False                                # it is back: so are the documents inside
         text_ver = old["text_ver"] if same else None
         sha, fp, words, first, body = (old["sha256"], old["fp_method"], old["words"], old["first_line"], None) if same else (None, None, None, None, None)
         kept_cloud = False
@@ -420,7 +422,7 @@ def scan(con, cfg, who="program", progress=None) -> dict:
         # text already on record stays only if it is still this file's: same bytes, read by this extractor
         keep_text = kept_cloud or (bool(old) and not same and body is None and bool(sha) and sha == old["sha256"]
                                    and (old["text_ver"] or 0) == EXTRACT_VERSION)
-        if keep_text and not kept_cloud:
+        if keep_text and not kept_cloud and not reindex:       # after a restore there is no text on record to keep
             text_ver = old["text_ver"]
         role = role_for(parsed, os.path.basename(base) + os.sep + rel_dir, kind)
         ov = overrides.get(full)
@@ -431,6 +433,8 @@ def scan(con, cfg, who="program", progress=None) -> dict:
             unit = ov["unit"] or unit
             version = ov["version"] if ov["version"] is not None else version
             doc_type = ov["doc_type"] or doc_type
+            if ov["version"] is not None:
+                parsed.version_label = f"{unit or ''}v{version}"
             role = ov["role"] or ("manuscript" if unit == "M" else "chapter" if unit else role)
         vals = dict(path=full, root_kind=root_kind, folder_book=folder_book, rel=rel, name=name, ext=ext.lower(),
                     kind=kind, size=st.st_size, mtime=st.st_mtime, sha256=sha, fp_method=fp, present=1,
@@ -521,6 +525,8 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                                     (scan_id, vpath))
                         con.execute("DELETE FROM file_text WHERE path=?", (vpath,))   # the zip changed: not its text now
                         seen_paths.add(vpath)    # it is still there; it just can't be read now
+                    if isinstance(ex, OSError):  # only for now: no fingerprint, so the next scan opens the zip again
+                        con.execute("UPDATE files SET sha256=NULL WHERE path=?", (full,))
                     continue
                 paras = text_from_bytes(data, mext.lower())
                 parsed = reader.read(mname, folder_book=folder_book)
@@ -532,7 +538,8 @@ def scan(con, cfg, who="program", progress=None) -> dict:
                 book, unit, version, doc_type = parsed.book, parsed.unit, parsed.version, parsed.doc_type
                 if ov:
                     book, unit, doc_type = ov["book"] or book, ov["unit"] or unit, ov["doc_type"] or doc_type
-                    version = ov["version"] if ov["version"] is not None else version
+                    if ov["version"] is not None:
+                        version, parsed.version_label = ov["version"], f"{unit or ''}v{ov['version']}"
                     role = ov["role"] or ("manuscript" if unit == "M" else "chapter" if unit else role)
                 vals = dict(path=vpath, root_kind=root_kind_of.get(full, "icloud"), folder_book=folder_book, rel=vrel,
                             name=mname, ext=mext.lower(), kind=ext_kind(mext), size=info.file_size, mtime=st.st_mtime,

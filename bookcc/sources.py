@@ -161,7 +161,8 @@ def set_status(con, source_id, status, reason, units=None, who="Jason"):
         raise ValueError("Choose in use, excluded or disproven.")
     if not (reason or "").strip():
         raise ValueError("Give the reason, so the decision isn't reopened later without it.")
-    only = sorted({u.strip().upper() for u in re.split(r"[,;\s]+", units or "") if u.strip()}) if status == "excluded" else []
+    from .logic import part_code
+    only = sorted({part_code(u) for u in re.split(r"[,;\s]+", units or "") if u.strip()}) if status == "excluded" else []
     con.execute("UPDATE sources SET status=?, reason=?, units=?, decided_at=?, decided_by=? WHERE id=?",
                 (status, reason.strip(), json.dumps(only) if only else None, now(), who, source_id))
     con.execute("UPDATE source_changes SET state='superseded', decided_at=? WHERE source_id=? AND kind='status' AND state='pending'",
@@ -211,10 +212,11 @@ def pending(con, code):
 def _barred(con, code, unit):
     """Sources a dossier for this book (and part) shouldn't cite: excluded here (for every part, or this one), or disproven
     in any book."""
+    from .logic import part_code
     out = []
     for s in con.execute("SELECT * FROM sources WHERE (code=? AND status='excluded') OR status='disproven'", (code,)):
         only = json.loads(s["units"] or "[]")
-        if s["status"] == "excluded" and only and unit not in only:
+        if s["status"] == "excluded" and only and unit not in map(part_code, only):
             continue
         out.append(s)
     return out
@@ -222,7 +224,7 @@ def _barred(con, code, unit):
 
 def _whole(needle, low) -> bool:
     """The DOI or address is in the text and doesn't run on into a longer one (…/12 isn't …/123)."""
-    return bool(re.search(re.escape(needle) + r"(?!\w|[./\-]\w)", low))
+    return bool(re.search(r"(?<![\w\-])" + re.escape(needle) + r"(?!\w|[./\-][\w%])", low))
 
 
 def cited(con, code, unit, text) -> list:

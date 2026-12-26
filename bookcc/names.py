@@ -234,7 +234,7 @@ class NameReader:
             mm = re.search(r"(?:^|[\s_\-])Interlude[\s_\-]?([IVXivx]{1,4}|\d{1,2})(?=$|[\s_\-])", raw)
             if mm:
                 g = mm.group(1).lower()
-                unit = f"IL{ROMAN.get(g, g)}"
+                unit = f"IL{ROMAN.get(g) or g.lstrip('0') or g}"
         if not unit:
             for word, u in (("introduction", "INT"), ("intro", "INT"), ("conclusion", "CON"), ("closing", "CON"),
                             ("epilogue", "EPI"), ("prologue", "PRO"), ("afterword", "AFT"),
@@ -306,8 +306,10 @@ class NameReader:
             if mm:
                 words = [w for w in re.split(r"[\s_\-\u2013\u2014]+", mm.group(1)) if re.search(r"\w", w)]
                 keep = []
-                for w in words:
+                for i, w in enumerate(words):
                     wl = w.lower()
+                    if wl.isdigit() and i and words[i - 1].lower() == "draft":
+                        continue
                     if re.fullmatch(r"(rev|draft|v|r|stage|mv)\d*", wl) or re.sub(r"\d+$", "", wl) in STATUS_WORDS \
                             or wl in REVIEWERS or wl in ("research", "packet", "dossier", "prompt"):
                         if keep:

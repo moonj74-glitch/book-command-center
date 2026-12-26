@@ -22,6 +22,9 @@ _UNSURE = re.compile(r"(?:\d[.,:]|\b(?:pp?|vv?|no|nos|ch|chs|vol|fig|cf|ca|c)\.|
 _NOTE = re.compile(r"\s*(\d{1,3})[.)]?(?:\s+(.*)|$)")
 
 
+_NAMED = re.compile(r"\b(?:MP|B|CO)$")              # MP3, B12, CO2: never a note, even where its number is the next one
+
+
 def set_style(con, code, style, who="Jason"):
     if style not in STYLES and style != "":
         raise ValueError("Choose a citation style from the list.")
@@ -36,7 +39,8 @@ def set_style(con, code, style, who="Jason"):
 def _markers(paras) -> list:
     """The note numbers in the text, in order. A number that may be a decimal, a time, a Bible verse or a page counts
     as a note only where it is the next one due and that note isn't found elsewhere in the text."""
-    found = [(int(m.group(1)), bool(_UNSURE.search(p[:m.start()]))) for p in paras for m in _MARK.finditer(p)]
+    found = [(int(m.group(1)), bool(_UNSURE.search(p[:m.start()]))) for p in paras for m in _MARK.finditer(p)
+             if not _NAMED.search(p[:m.start()])]
     sure = {n for n, unsure in found if not unsure}
     out = []
     for n, unsure in found:

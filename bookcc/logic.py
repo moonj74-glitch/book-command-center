@@ -272,8 +272,9 @@ def set_override(con, path, book, unit, version, note, who="Jason"):
                 (path, book or None, unit or None, version, None,
                  None if unit else "other", note, now()))
     role = ("manuscript" if unit == "M" else "chapter") if unit else "other"
-    con.execute("UPDATE files SET book=?, unit=?, version=?, role=?, override=1, confidence='decided by Jason' WHERE path=?",
-                (book or (f["book"] if f else None), unit or None, version, role, path))
+    con.execute("UPDATE files SET book=?, unit=?, version=?, version_label=CASE WHEN ? IS NULL THEN version_label ELSE ? END, "
+                "role=?, override=1, confidence='decided by Jason' WHERE path=?",
+                (book or (f["book"] if f else None), unit or None, version, version, f"{unit or ''}v{version}", role, path))
     log(con, who, "identified file", os.path.basename(path), after=f"{book} {unit or '(not a book part)'}", note=note)
     con.commit()
 
@@ -712,12 +713,14 @@ def backup(con, cfg, reason="manual") -> str:
     # Vault files never change once written, so the mirror only copies new ones, and one an interrupted backup cut short.
     vault, mirror = Path(cfg["_data"]) / "vault", d / "vault-mirror"
     if vault.exists():
-        accepted = {r[0] for r in con.execute("SELECT sha256 FROM accepted")}
+        accepted = {(PureWindowsPath(*PureWindowsPath(r[0]).parts[-3:]), r[1])      # CODE, UNIT, file name
+                    for r in con.execute("SELECT vault_path, sha256 FROM accepted")}
         for src in vault.rglob("*"):
             if src.is_file():
                 dst = mirror / src.relative_to(vault)
-                # a vault file that is itself damaged never replaces a good mirror copy
-                if not dst.exists() or (not filecmp.cmp(src, dst) and sha256(str(src)) in accepted):
+                # a vault file that is itself damaged, or holds another accepted file, never replaces a good mirror copy
+                if not dst.exists() or (not filecmp.cmp(src, dst)
+                                        and (PureWindowsPath(*src.parts[-3:]), sha256(str(src))) in accepted):
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     part = dst.with_name(".part")
                     shutil.copy2(src, part)
@@ -798,16 +801,18 @@ def verify(con, cfg) -> dict:
         except (ValueError, OSError):
             out['problems'].append(f"{a['code']} {a['unit']}: vault location is outside this library")
             continue
-        if not p.exists():
+        if not p.exists() or sha256(str(p)) != a["sha256"]:
             try:
                 m = contained(mirror, mirror / p.relative_to(vault))
             except ValueError:
                 m = None
             if m and m.exists() and sha256(str(m)) == a["sha256"]:
                 p.parent.mkdir(parents=True, exist_ok=True)
+                if p.exists():                  # damaged: kept beside the good copy
+                    os.replace(p, p.with_name(f"{p.name}.damaged-{_dt.datetime.now().strftime('%Y%m%d-%H%M%S-%f')}"))
                 shutil.copy2(m, p)
                 out["restored_from_mirror"].append(str(p))
-            else:
+            elif not p.exists():
                 out["problems"].append(f"{a['code']} {a['unit']}: vault copy missing ({p})")
                 continue
         if sha256(str(p)) != a["sha256"]:

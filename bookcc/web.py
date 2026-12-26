@@ -891,7 +891,12 @@ def _research_section(code):
     return "".join(out)
 
 
+DECISIONS = {"approve_output", "approve_release", "source_change", "source_status", "decide_research"}
+
+
 def _post(action, inner, confirm=None, **hidden):
+    if action in DECISIONS:
+        inner = NO_ENTER + inner
     h = "".join(f"<input type='hidden' name='{e(k)}' value='{e(v)}'>" for k, v in hidden.items())
     ask = f" data-confirm='{e(confirm)}'" if confirm else ""
     return (f"<form method='post' action='/act' class='small' style='margin:6px 0'{ask}><input type='hidden' name='token' value='{TOKEN}'>"
@@ -1473,7 +1478,7 @@ def unit_page(code, unit, msg=None, err=None):
                    f"<td>{e(f['words'] or '')}</td><td class='small'>{e(f['version_label'] or '')} {e(tags)}"
                    f"{'<br>copy (' + str(f['copy_no']) + ')' if f['copy_no'] else ''}</td><td>"
                    f"<form method='post' action='/act'><input type='hidden' name='token' value='{TOKEN}'>"
-                   f"<input type='hidden' name='action' value='accept'><input type='hidden' name='file_id' value='{f['id']}'>"
+                   f"<input type='hidden' name='action' value='accept'>{NO_ENTER}<input type='hidden' name='file_id' value='{f['id']}'>"
                    f"<select name='decision_source' class='small'>{SRC_OPTS}</select><br>"
                    f"<input name='scope' value='Full text of this part' size='22' title='What this acceptance covers'><br>"
                    f"<input name='evidence' placeholder='Note: why / which chat or round' size='22'> "
@@ -1756,7 +1761,7 @@ def decide_page(msg=None, err=None):
         opts = "".join(f"<option {'selected' if c == (f['book'] or f['folder_book']) else ''}>{e(c)}</option>" for c in codes)
         out.append(f"<div class='card' id='f{f['id']}'><b>{e(f['name'])}</b> <span class='muted small'>{e(f['rel'])} · {e(logic.fmt_time(f['mtime']))} · {e(f['words'] or '?')} words</span>"
                    f"<div class='snip'>First line: {e((f['first_line'] or '')[:200])}</div>"
-                   f"<form method='post' action='/act'><input type='hidden' name='token' value='{TOKEN}'><input type='hidden' name='action' value='identify'>"
+                   f"<form method='post' action='/act'><input type='hidden' name='token' value='{TOKEN}'><input type='hidden' name='action' value='identify'>{NO_ENTER}"
                    f"<input type='hidden' name='path' value='{e(f['path'])}'>Book <select name='book'>{opts}</select> "
                    f"Part <input name='unit' size='7' placeholder='C4, M, INT'> Version <input name='version' size='3'> "
                    f"<input name='note' placeholder='Note' size='20'> <button>Save</button> "

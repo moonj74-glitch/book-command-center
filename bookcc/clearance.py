@@ -228,7 +228,7 @@ def record_review(con, round_id, reviewer, file_name=None, file_sha=None, scope=
             if val is not None:
                 _conflict(con, code, "review", key, field, old[field], val, old['id'])
         if parts_covered is not None and set(parts_covered) != set(json.loads(old["parts_covered"] or "[]")):
-            _conflict(con, code, "review", key, "parts_covered", old["parts_covered"], json.dumps(parts_covered), old["id"])
+            _conflict(con, code, "review", key, "parts_covered", old["parts_covered"], json.dumps(sorted(set(parts_covered))), old["id"])
         if commit:
             con.commit()
         return key

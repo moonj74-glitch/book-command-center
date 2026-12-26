@@ -315,8 +315,11 @@ def set_hold(con, code, unit, text, who="Jason"):
     if not (text or "").strip():
         raise ValueError("Say what is on hold")
     unit = part_code(unit)
-    if unit and unit != "M" and len(parse_parts(unit)) != 1:
-        raise ValueError("A hold is on one part (C14, INT, CON...), M for the full manuscript, or blank for the whole book")
+    if unit and unit != "M":
+        parts = parse_parts(unit)
+        if len(parts) != 1:
+            raise ValueError("A hold is on one part (C14, INT, CON...), M for the full manuscript, or blank for the whole book")
+        unit = parts[0]
     con.execute("INSERT INTO holds(code,unit,text,set_by,set_at) VALUES(?,?,?,?,?)", (code, unit or None, text, who, now()))
     log(con, who, "set hold", f"{code} {unit}".strip(), after=text)
     con.commit()

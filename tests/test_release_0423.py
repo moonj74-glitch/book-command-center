@@ -45,6 +45,17 @@ class Backups(Shelf):
         logic.backup(self.con, self.cfg)
         self.assertEqual(mirror.read_bytes(), good)
 
+    def test_another_accepted_file_in_a_vault_place_does_not_replace_the_mirror(self):
+        one, two = Path(self.accept()["vault_path"]), Path(self.accept("EXB C2v1 - Two.docx", "other words ")["vault_path"])
+        logic.backup(self.con, self.cfg)
+        good = one.read_bytes()
+        shutil.copyfile(two, one)
+        logic.backup(self.con, self.cfg)
+        self.assertIn(good, [p.read_bytes() for p in (Path(self.cfg["_data"]) / "backups" / "vault-mirror").rglob("*") if p.is_file()])
+        found = logic.verify(self.con, self.cfg)
+        self.assertEqual((found["problems"], found["restored_from_mirror"], one.read_bytes()), ([], [str(one)], good))
+        self.assertEqual([p.read_bytes() for p in one.parent.glob("*.damaged-*")], [two.read_bytes()])
+
     def test_a_backup_restores_in_another_folder_from_the_vault_or_its_mirror(self):
         self.accept()
         saved = logic.backup(self.con, self.cfg)
@@ -76,6 +87,7 @@ class Reviews(Library):
         rid = clearance.create_round(self.con, "EXB", "review", "made up", ["A"], parts=["C1", "C2"])
         for parts in (["C1"], ["C1"], ["C1", "C2"]):
             clearance.record_review(self.con, rid, "A", key="R1", coverage="partial", parts_covered=parts)
+        clearance.record_review(self.con, rid, "A", key="R1", coverage="partial", parts_covered=["C2", "C1"])
         found = clearance.open_conflicts(self.con, "EXB")
         self.assertEqual([c["field"] for c in found], ["parts_covered"])
         clearance.resolve_conflict(self.con, found[0]["id"], "correct", "the new list is right")
@@ -87,6 +99,12 @@ class Notes(Library):
     def test_names_that_end_in_digits_are_not_note_numbers(self):
         text = ["Chapter One", "It was true.1 She was low on vitamin B12 that winter, says the MP3. It ended.2", "Notes", "1. Smith", "2. Jones"]
         self.assertEqual(citations.check_text(text)["problems"], [])
+        self.assertEqual(citations._markers(["First.1 Second.2 Listen to the MP3."]), [1, 2])
+
+    def test_an_address_that_ends_like_an_excluded_one_is_another_source(self):
+        for text, same in (("https://anotherexample.org/papers", False), ("https://example.org/papers/%C3%A9tude", False),
+                           ("https://www.example.org/papers.", True), ("(example.org/papers/)", True)):
+            self.assertEqual(sources._whole("example.org/papers", text), same, text)
 
     def test_the_full_manuscript_is_not_checked_as_one_chapter(self):
         self.con.execute("UPDATE books SET citation_style='chapter-notes' WHERE code='EXB'")
@@ -119,6 +137,25 @@ class Scanning(Library):
         self.scan(cfg)
         self.assertEqual(self.row("EXB C4v2 - Title.docx")["present"], 0)
 
+    def test_a_zip_that_comes_back_brings_its_documents_back(self):
+        down = Path(self.cfg["roots"]["downloads"])
+        cfg = dict(self.cfg, scan_downloads=True)
+        self.zip(down, "EXB C4v2.zip", "EXB C4v2 - Title.docx")
+        for there in (1, 0, 1):
+            if not there:
+                os.rename(down / "EXB C4v2.zip", down.parent / "away.zip")
+            elif (down.parent / "away.zip").exists():
+                os.rename(down.parent / "away.zip", down / "EXB C4v2.zip")
+            self.scan(cfg)
+            self.assertEqual(self.row("EXB C4v2 - Title.docx")["present"], there)
+
+    def test_a_document_in_a_zip_that_could_not_be_read_is_tried_again(self):
+        self.zip(self.book, "pack.zip", "EXB C4v2 - Title.docx")
+        with mock.patch.object(scan, "zip_read", side_effect=PermissionError("in use")):
+            self.scan()
+        self.scan()
+        self.assertIn("zip words", self.text("EXB C4v2 - Title.docx"))
+
     def test_a_zip_in_use_is_read_at_the_next_scan(self):
         self.zip(self.book, "pack.zip", "EXB C4v2 - Title.docx")
         with mock.patch.object(scan.zipfile, "ZipFile", side_effect=PermissionError("in use")):
@@ -131,10 +168,12 @@ class Scanning(Library):
         self.zip(self.book, "pack.zip", "scribbles.docx")
         self.scan()
         logic.set_override(self.con, self.row("scribbles.docx")["path"], "EXB", "C4", 3, "mine")
+        self.assertEqual(self.row("scribbles.docx")["version_label"], "C4v3")
         db.meta_set(self.con, "reindex_text", "1")
         self.scan()
         r = self.row("scribbles.docx")
         self.assertEqual((r["book"], r["unit"], r["version"], r["role"], r["override"]), ("EXB", "C4", 3, "chapter", 1))
+        self.assertEqual(r["version_label"], "C4v3")
 
     def test_one_refused_look_does_not_stick(self):
         name = "EXB C1v1 - One.docx"
@@ -228,6 +267,10 @@ class NamesAndLists(unittest.TestCase):
                            ("TEM-Chapter-Twenty-One_Title.docx", "C21"), ("TEM_Chapter_Twenty_Two.docx", "C22")):
             self.assertEqual(read(name).unit, unit, name)
 
+    def test_a_draft_number_is_not_a_title(self):
+        read = NameReader([{"code": "TEM", "title": "Example Book"}]).read
+        self.assertEqual([read(n).title for n in ("TEM_Ch04_Draft_2.docx", "TEM_Ch04_Draft_2_Rain.docx")], [None, "Rain"])
+
     def test_chapter_lists(self):
         self.assertEqual(logic.parse_parts("INT, C01, C02, IL01, C10, CON"), ["INT", "C1", "C2", "IL1", "C10", "CON"])
         for bad in ("INT, C15-C1, CON", "C1, C01"):
@@ -241,6 +284,13 @@ class TypedParts(Shelf):
         self.assertEqual(access.holds(self.con, "EXB")[0]["unit"], "C1")
         with self.assertRaises(ValueError):
             self.accept()
+
+    def test_a_hold_with_a_stray_comma_and_an_exclusion_typed_as_c01_still_match(self):
+        access.set_hold(self.con, "EXB", "C01,", "wait")
+        self.assertEqual(access.holds(self.con, "EXB")[0]["unit"], "C1")
+        self.con.execute("INSERT INTO sources(code,key,title,authors,status,units) VALUES('EXB','S1','t','[]','excluded','[\"C01\"]')")
+        self.assertEqual([len(sources._barred(self.con, "EXB", u)) for u in ("C1", "C2")], [1, 0])
+        self.assertEqual(NameReader([{"code": "EXB", "title": "Example Book"}]).read("EXB-Interlude-02.docx").unit, "IL2")
 
     def test_a_part_code_is_read_as_file_names_are(self):
         self.assertEqual([logic.part_code(t) for t in ("c04", " IL01", "M", "C10", "", None)], ["C4", "IL1", "M", "C10", "", ""])
@@ -348,6 +398,16 @@ class Pages(Dashboard):
             body = self.ask(page)[1]
             form = body[body.rindex("<form", 0, body.index(field)):body.index("</form>", body.index(field))]
             self.assertTrue(form[form.index("<button"):].startswith("<button type='submit' disabled hidden"), form)
+
+    def test_enter_in_a_note_box_accepts_nothing(self):
+        self.assertTrue(web._post("approve_output", "<button>x</button>").count(web.NO_ENTER) == 1)
+        make_docx(self.book / "EXB C1v1 - One.docx", ["Chapter 1", "words " * 40])
+        make_docx(self.book / "scribbles.docx", ["Something", "words " * 40])
+        self.scan()
+        for page, action in (("/book/EXB/C1", "accept"), ("/decide", "identify")):
+            body = self.ask(page)[1]
+            form = body[body.index(f"name='action' value='{action}'"):]
+            self.assertTrue(form[form.index("<button"):].startswith("<button type='submit' disabled hidden"), form[:300])
 
     def test_a_section_link_keeps_its_name(self):
         script = (APP / "bookcc" / "static" / "login.js").read_text(encoding="utf-8")
