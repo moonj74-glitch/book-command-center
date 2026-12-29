@@ -12,6 +12,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 
 APP = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(APP))
@@ -264,7 +265,9 @@ class DocsAndHelp(unittest.TestCase):
             self.assertNotRegex(body, r"<script>|javascript:")
             today = env.get("/")[1].decode("utf-8")
             self.assertIn(f"href='/help#{anchor}'", today)
-            st, body = env.get("/search?q=chapter&book=MOC")
+            # a chapter's own name: the first 60 hits for a plain word can all be packs and archives
+            name = env.con.execute("SELECT name FROM files WHERE book='MOC' AND role='chapter' AND words>0 ORDER BY name").fetchone()[0]
+            st, body = env.get("/search?book=MOC&q=" + quote(name))
             self.assertIn("href='/book/MOC/", body.decode("utf-8"))                # results link to their part
         finally:
             env.close()

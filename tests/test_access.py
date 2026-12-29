@@ -114,8 +114,11 @@ class CatalogTests(unittest.TestCase):
         props = self.props1
         self.assertIn(("ITE", "Investigating Miracles"), props)
         self.assertIn(("CLAIR", "Knowing the Unknowable"), props)
-        self.assertNotIn(("CEMP", "Christianity and Empire"), props)                 # already registered: found
-        self.assertEqual(access.folder_state(self.con, "CEMP")["state"], "verified")
+        if access.folders(self.con, "CEMP"):                                        # the catalog in use registers it: found
+            self.assertNotIn(("CEMP", "Christianity and Empire"), props)
+            self.assertEqual(access.folder_state(self.con, "CEMP")["state"], "verified")
+        else:                                                                       # it does not: so it is proposed
+            self.assertIn(("CEMP", "Christianity and Empire"), props)
         self.assertFalse(any(rel.endswith("Consciousness") and code != "MOC" for code, rel in props))
         self.assertFalse(any("BCC Handoffs" in rel for code, rel in props))          # our own output folder
         self.assertIn(("STW", "AAA = Working Towards Publishing\\Religion\\Strange to Whom"), props)  # three levels down
