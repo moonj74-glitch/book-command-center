@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime as _dt
-import filecmp
 import hashlib
 import zipfile
 import json
@@ -72,8 +71,12 @@ def book_units(con, code: str, include_all: bool = False) -> list[dict]:
             continue
         cands = [f for f in fs if f["role"] in CANDIDATE_ROLES and f["kind"] == "text"]
         pool = [f for f in cands if f["root_kind"] != "downloads"] or cands
-        newest = max(pool, key=lambda f: (f["mtime"] or 0, f["version"] or 0), default=None)
         a = acc.get(u)
+        # A fresh copy of the accepted bytes must not mask a later, distinct draft.
+        if a:
+            pool = [f for f in pool if f["sha256"] != a["sha256"]
+                    and (f["mtime"] or 0) > (a["src_mtime"] or 0)] or pool
+        newest = max(pool, key=lambda f: (f["mtime"] or 0, f["version"] or 0), default=None)
         status = "not accepted"
         if a:
             status = "accepted"
@@ -175,6 +178,22 @@ DECISION_SOURCES = ["My decision in this dashboard", "My instruction in a chat (
                     "After a review round (note which)", "Imported from an earlier record"]
 
 
+def _reserve(path, con=None):
+    """Never reuse an existing file, or the name of a missing vault copy."""
+    candidate = path
+    n = 1
+    while True:
+        if con is None or not con.execute("SELECT 1 FROM accepted WHERE vault_path=? COLLATE NOCASE",
+                                          (str(candidate),)).fetchone():
+            try:
+                candidate.touch(exist_ok=False)
+                return candidate
+            except FileExistsError:
+                pass
+        n += 1
+        candidate = path.with_name(f"{path.stem} ({n}){path.suffix}")
+
+
 def accept(con, cfg, file_id: int, evidence: str, who: str = "Jason",
            decision_source: str = DECISION_SOURCES[0], scope: str = "Full text of this part",
            despite_hold: bool = False) -> dict:
@@ -208,9 +227,12 @@ def accept(con, cfg, file_id: int, evidence: str, who: str = "Jason",
         digest = sha256(src)
     # What you accept must be what the dashboard showed you (its name, date, words and first line come from the
     # last scan). A file edited since then has different text; scan again and check it before accepting.
-    if (f["fp_method"] or "").startswith("sha256") and f["sha256"] and digest != f["sha256"]:
+    if not f["sha256"]:
+        raise ValueError("This file was not read. Scan again and check the text before accepting.")
+    if digest != f["sha256"]:
         raise ValueError(f"{f['name']} has changed since the last scan, so it isn't the version shown here. "
                          "Nothing was accepted. Click 'Scan folders now', check the new version, then accept it.")
+    dest = _reserve(dest, con)
     if member:
         dest.write_bytes(data)
     else:
@@ -719,13 +741,14 @@ def backup(con, cfg, reason="manual") -> str:
             if src.is_file():
                 dst = mirror / src.relative_to(vault)
                 # a vault file that is itself damaged, or holds another accepted file, never replaces a good mirror copy
-                if not dst.exists() or (not filecmp.cmp(src, dst)
-                                        and (PureWindowsPath(*src.parts[-3:]), sha256(str(src))) in accepted):
+                key = PureWindowsPath(*src.parts[-3:])
+                if not dst.exists() or ((key, sha256(str(dst))) not in accepted
+                                        and (key, sha256(str(src))) in accepted):
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     part = dst.with_name(".part")
                     shutil.copy2(src, part)
                     os.replace(part, dst)
-    dest = d / f"bookcc {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')} {reason}.db"
+    dest = _reserve(d / f"bookcc {_dt.datetime.now().strftime('%Y%m%d-%H%M%S')} {reason}.db")
     con.commit()
     b = sqlite3.connect(str(dest))
     con.backup(b)

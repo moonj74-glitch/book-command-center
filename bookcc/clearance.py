@@ -141,6 +141,9 @@ def resolve_conflict(con, conflict_id, action, reason, who="Jason"):
         snap = json.loads(row["imported_fields"]) if row["imported_fields"] else {f: row[f] for f in FINDING_FIELDS}
         snap[c["field"]] = c["incoming"]
         con.execute("UPDATE issues SET imported_fields=? WHERE issue_id=?", (json.dumps(snap), c["target"]))
+        if row["status"] in CLOSED and c["field"] in ("finding", "unit", "locator", "passage"):
+            con.execute("UPDATE issues SET needs_recheck=1, recheck_reason=? WHERE id=?",
+                        (f"Corrected {c['field']}: check the earlier decision again.", target_id))
     if action == "correct" and c["kind"] == "round" and c["field"] == "manuscript_sha":
         con.execute("UPDATE rounds SET manuscript_link='stated', manuscript_sha_source=? WHERE id=?",
                     ("corrected from a findings file", target_id))
@@ -389,8 +392,11 @@ def update_issue(con, issue_id, changes: dict, who="Jason"):
 
 def mark_recheck(con, code, unit, reason):
     """An accepted part changed: every issue tied to it, open or resolved, must be looked at again."""
-    con.execute("UPDATE issues SET needs_recheck=1, recheck_reason=?, updated=? WHERE code=? AND (unit=? OR ?='M' OR unit IS NULL OR unit='M')",
-                (reason, now(), code, unit, unit))
+    from .logic import part_code
+    # Include earlier imports without rewriting their original spelling or keys.
+    units = con.execute("SELECT DISTINCT unit FROM issues WHERE code=?", (code,)).fetchall()
+    con.executemany("UPDATE issues SET needs_recheck=1, recheck_reason=?, updated=? WHERE code=? AND unit IS ?",
+                    [(reason, now(), code, u) for u, in units if unit == "M" or part_code(u) in ("", "M", unit)])
 
 
 # ---------------------------------------------------------------- import

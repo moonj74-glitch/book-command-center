@@ -370,7 +370,7 @@ def scan(con, cfg, who="program", progress=None) -> dict:
         stats["seen"] += 1
         old = con.execute("SELECT * FROM files WHERE path=?", (full,)).fetchone()
         cloud = is_cloud_only(st)
-        unchanged = bool(old) and old["size"] == st.st_size and abs((old["mtime"] or 0) - st.st_mtime) < 1 and bool(old["sha256"])
+        unchanged = bool(old) and old["size"] == st.st_size and old["mtime"] == st.st_mtime and bool(old["sha256"])
         # a document too large to read for text (none on record) is the same file while its size and date are
         # (and a PDF, while the package that reads PDFs isn't installed); one that was refused once is read again
         same = unchanged and not reindex and old["fp_method"] not in ("access denied", "unreadable") and (
@@ -450,7 +450,7 @@ def scan(con, cfg, who="program", progress=None) -> dict:
         elif not old["present"]:
             changes[full] = "back"
         elif not same and ((sha and old["sha256"] and sha != old["sha256"])
-                           or (not (sha and old["sha256"]) and (old["size"] != st.st_size or abs((old["mtime"] or 0) - st.st_mtime) >= 1))):
+                           or (not (sha and old["sha256"]) and (old["size"] != st.st_size or old["mtime"] != st.st_mtime))):
             changes[full] = "changed"
         if old:
             if changes.get(full) == "changed":         # counted as the content changed, not as it was re-read

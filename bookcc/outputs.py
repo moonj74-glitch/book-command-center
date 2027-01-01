@@ -252,27 +252,29 @@ def _ext(kind):
 
 def _write(cfg, code, name, data, sha) -> Path:
     """Written beside its final name, checked, then moved into place in one step."""
+    from .logic import _reserve
     folder = out_dir(cfg, code)
     filesystem_path(folder).mkdir(parents=True, exist_ok=True)
-    final = folder / name
     fd, tmp = tempfile.mkstemp(prefix=".building-", dir=str(filesystem_path(folder)))
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
         if _sha(Path(tmp).read_bytes()) != sha:
             raise ValueError("The file written to disk does not match what was built; nothing was recorded.")
+        # A changed output may contain the author's edits. Leave it where it is.
+        final = _reserve(filesystem_path(folder / name))
         try:
-            os.replace(tmp, str(filesystem_path(final)))
-        except PermissionError:
-            raise ValueError(f"{final.name} is open in another program (Word, a media player…). Close it and build again; "
-                             "nothing was recorded.")
+            os.replace(tmp, str(final))
+        except OSError:
+            final.unlink(missing_ok=True)
+            raise
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
-    return final
+    return folder / final.name
 
 
 def file_ok(cfg, row) -> bool:
@@ -291,8 +293,12 @@ def build(con, cfg, code, kind, who="Jason") -> dict:
     if r["problems"]:
         raise ValueError(f"{KINDS[kind]} not built: " + " ".join(r["problems"]))
     parts = r["parts"]
-    fp = fingerprint(kind, parts)
-    old = con.execute("SELECT * FROM outputs WHERE fingerprint=?", (fp,)).fetchone()
+    legacy = fingerprint(kind, parts)
+    fp = _sha(f"{code}:{legacy}".encode())
+    # Earlier fingerprints were global. Reuse those records only in their own book.
+    old = con.execute("SELECT * FROM outputs WHERE code=? AND fingerprint IN (?,?)", (code, fp, legacy)).fetchone()
+    if old:
+        fp = old["fingerprint"]
     if old and file_ok(cfg, old):
         return {"state": "reused", "output": old}
     data, names, notes = _render(con, cfg, kind, parts)
@@ -337,8 +343,11 @@ def state(con, row) -> dict:
             why.append(f"{label(p['unit'])} is no longer accepted")
         elif acc[p["unit"]] != p["accepted_sha256"]:
             why.append(f"{label(p['unit'])} has a newer accepted version")
-    if json.loads(row["chapter_list"] or "[]") != _expected(con, row["code"]):
+    chapters = json.loads(row["chapter_list"] or "[]")
+    if chapters != _expected(con, row["code"]):
         why.append("the chapter list changed")
+    for unit in sorted(set(acc).difference(chapters, NOT_TEXT_PARTS)):
+        why.append(f"{label(unit)} is accepted but missing from this output")
     current = not why
     return {"current": current, "why": "; ".join(why) or None,
             "approved": bool(row["approved_at"]) and current}
@@ -349,6 +358,11 @@ def mark_outdated(con, code, unit=None, new_sha=None, reason="", chapter_list=No
     if chapter_list is not None:
         rows = [r for r in con.execute("SELECT * FROM outputs WHERE code=? AND (stale_at IS NULL OR approved_at IS NOT NULL)", (code,))
                 if json.loads(r["chapter_list"] or "[]") != chapter_list]
+    elif new_sha and unit not in NOT_TEXT_PARTS:
+        # An extra accepted chapter has no output_parts row yet.
+        rows = con.execute("SELECT * FROM outputs WHERE code=? AND (stale_at IS NULL OR approved_at IS NOT NULL) "
+                           "AND NOT EXISTS (SELECT 1 FROM output_parts WHERE output_id=outputs.id AND unit=? AND accepted_sha256=?)",
+                           (code, unit, new_sha)).fetchall()
     else:
         rows = con.execute("SELECT * FROM outputs WHERE code=? AND (stale_at IS NULL OR approved_at IS NOT NULL) AND id IN "
                            "(SELECT output_id FROM output_parts WHERE unit=? AND (? IS NULL OR accepted_sha256<>?))",
